@@ -39,9 +39,10 @@ AVAILABLE AGENTS:
    - Open desktop apps such as Claude or ChatGPT
    - Type text or submit a prompt in a desktop app
    - Find and open a project in an editor, e.g. SPEC2RTL in VS Code
+   - Set up a project workspace with VS Code and Terminal or Chrome side by side
    - Move, rename, or organize local files without overwriting
    - Run approved commands in a local project directory
-   - Focus, minimize, resize, or tile app windows
+   - Focus, minimize, resize, or move app windows to the left or right
    - Open System Settings panes
 
 4. file
@@ -70,6 +71,11 @@ ROUTING RULES:
   explicitly requests a website. Music app volume goes to apple; Mac system volume
   goes to system. Do not route music playback to browser by default.
 - Requests to navigate or interact with a website go to browser.
+- Requests to resize, move, or tile a desktop window go to system, including
+  Chrome and other browser windows.
+- Requests to set up a project workspace or arrange an editor with Terminal
+  or Chrome go to system. Preserve the project, requested layout, companion
+  app, and any Git status request in the task.
 - For a request only to open Chrome, visit a site, or run a web search, pass the
   simple action and its target to browser without adding steps. Preserve any
   requested follow-up actions.

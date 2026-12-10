@@ -30,6 +30,22 @@ folder and opens it in VS Code. If several folders match, Max asks which one.
 Opening a project does not automatically execute its code. Window controls and
 desktop typing require macOS Accessibility and Automation permissions.
 
+Say “Move Chrome to the left,” “Put this window on the right,” or “Resize
+this window to 1000 by 700.” Left and right use the primary display's usable
+area. Resizing uses points and keeps the window's position by default.
+
+### Project workspaces
+
+Say “Set up my SPEC2RTL workspace” to put VS Code on the left and a Terminal
+session for the project on the right. You can ask for Chrome instead of Terminal,
+put the editor on the right, or add “and check Git status.” If a name matches
+several folders, choose a full path.
+
+Max saves a dedicated VS Code workspace file under `~/.config/max/workspaces`
+so it can recognize and reuse that window on later runs. It can open a separate
+window if the same folder is already open outside the Max workspace. macOS may
+also prompt for Automation access to Terminal or Google Chrome.
+
 In **System Settings → Privacy & Security → Accessibility**, enable the app
 you use to launch Max (for example, Terminal). On the first typing request,
 allow that app to control **System Events** when macOS prompts, or enable it

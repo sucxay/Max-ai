@@ -28,13 +28,42 @@ def _run(argv: list[str], *, cwd=None, script=None, timeout=20) -> str:
             argv, cwd=cwd, input=script, capture_output=True, text=True,
             check=True, timeout=timeout,
         )
-        return result.stdout.strip()[:8000] or "Command completed successfully."
+        return result.stdout.rstrip()[:8000] or "Command completed successfully."
     except subprocess.CalledProcessError as exc:
         return f"Action failed: {(exc.stderr or str(exc)).strip()[:2000]}"
     except subprocess.TimeoutExpired:
         return "Action timed out. Check its state before retrying."
     except OSError as exc:
         return f"Action failed: {exc}"
+
+
+def _search_local_items(name: str, kind: str, *, exact: bool = False) -> tuple[list[Path], str]:
+    query = name.casefold()
+    matches = []
+    visited = 0
+    for root in ROOTS:
+        if not root.is_dir():
+            continue
+        for base, dirs, files in os.walk(root, followlinks=False):
+            visited += 1
+            if visited > 10000:
+                return matches, "Search limit reached; narrow the folder/name."
+            base = Path(base)
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _SKIP
+                             and not (base / d).is_symlink())
+            candidates = (dirs if kind == "directory" else files if kind == "file" else dirs + files)
+            for item in sorted(candidates):
+                item_name = item.casefold()
+                if not item.startswith(".") and (item_name == query if exact else query in item_name):
+                    candidate = base / item
+                    if candidate.is_symlink():
+                        continue
+                    matches.append(candidate)
+                    if len(matches) == 20:
+                        return matches, "Showing first 20 matches."
+            if len(base.relative_to(root).parts) >= 5:
+                dirs.clear()
+    return matches, ""
 
 
 @tool
@@ -46,30 +75,10 @@ def find_local_items(name: str, kind: Literal["any", "file", "directory"] = "any
     """
     if not name.strip():
         return "Provide a file or project name to find."
-    matches = []
-    visited = 0
-    for root in ROOTS:
-        if not root.is_dir():
-            continue
-        for base, dirs, files in os.walk(root, followlinks=False):
-            visited += 1
-            if visited > 10000:
-                return "\n".join(matches) + "\nSearch limit reached; narrow the folder/name."
-            base = Path(base)
-            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _SKIP
-                             and not (base / d).is_symlink())
-            candidates = (dirs if kind == "directory" else files if kind == "file" else dirs + files)
-            for item in sorted(candidates):
-                if not item.startswith(".") and name.casefold() in item.casefold():
-                    candidate = base / item
-                    if candidate.is_symlink():
-                        continue
-                    matches.append(str(candidate))
-                    if len(matches) == 20:
-                        return "\n".join(matches) + "\nShowing first 20 matches."
-            if len(base.relative_to(root).parts) >= 5:
-                dirs.clear()
-    return "\n".join(matches) or "No matching items found in Desktop, Documents, or Downloads."
+    matches, note = _search_local_items(name, kind)
+    return "\n".join(filter(None, [*(str(path) for path in matches), note])) or (
+        "No matching items found in Desktop, Documents, or Downloads."
+    )
 
 
 @tool
@@ -155,68 +164,204 @@ def run_approved_command(argv: list[str], working_directory: str) -> str:
 
 
 _WINDOW_SCRIPT = '''
+use framework "AppKit"
+use scripting additions
+
+on primaryWorkArea()
+    set primaryDisplay to current application's NSScreen's screens()'s firstObject()
+    if primaryDisplay is missing value then error "No primary display is available."
+    set {{frameX, frameY}, {frameWidth, frameHeight}} to primaryDisplay's frame()
+    set {{visibleX, visibleY}, {visibleWidth, visibleHeight}} to primaryDisplay's visibleFrame()
+    -- AppKit measures from the bottom; Accessibility measures from the top.
+    return {visibleX as integer, (frameY + frameHeight - visibleY - visibleHeight) as integer, ¬
+        visibleWidth as integer, visibleHeight as integer}
+end primaryWorkArea
+
+on selectWindow(appProcess, exactTitle, titleMarker)
+    tell application "System Events"
+        if exactTitle is "" and titleMarker is "" then
+            if (count of windows of appProcess) is 0 then error "This app has no windows."
+            return front window of appProcess
+        end if
+        repeat 50 times
+            if exactTitle is not "" then
+                set matches to every window of appProcess whose name is exactTitle
+            else
+                set matches to every window of appProcess whose name contains titleMarker
+            end if
+            if (count of matches) > 1 then error "More than one window matches the requested title."
+            if (count of matches) is 1 then
+                set candidate to item 1 of matches
+                try
+                    set candidateTitle to name of candidate
+                    set candidateSize to size of candidate
+                    delay 0.2
+                    if name of candidate is candidateTitle and size of candidate is candidateSize then
+                        if exactTitle is not "" then return candidate
+                        -- Resolve this marker on each AX call since the app can change its title.
+                        return a reference to (first window of appProcess whose name contains titleMarker)
+                    end if
+                end try
+            end if
+            delay 0.1
+        end repeat
+    end tell
+    error "Could not identify the requested window."
+end selectWindow
+
 on run argv
     set appName to item 1 of argv
     set actionName to item 2 of argv
-    tell application appName
-        activate
-        set appID to id
-    end tell
+    set exactTitle to item 7 of argv
+    set titleMarker to item 8 of argv
+    if appName is not "" then
+        tell application appName
+            activate
+            set appID to id
+        end tell
+    end if
     tell application "System Events"
-        set p to first application process whose bundle identifier is appID
-        repeat 40 times
-            if frontmost of p then exit repeat
-            delay 0.1
-        end repeat
-        if not (frontmost of p) then error "Could not focus the app."
+        if appName is "" then
+            set p to first application process whose frontmost is true
+        else
+            set p to first application process whose bundle identifier is appID
+            repeat 40 times
+                if frontmost of p then exit repeat
+                delay 0.1
+            end repeat
+            if not (frontmost of p) then error "Could not focus the app."
+        end if
         tell p
             if actionName is "list" then return name of every window
-            if (count of windows) is 0 then error "This app has no windows."
-            set w to front window
-            if actionName is "focus" then return "App window focused."
+            set w to my selectWindow(p, exactTitle, titleMarker)
             if actionName is "minimize" then
                 set value of attribute "AXMinimized" of w to true
                 return "Window minimized."
             end if
-            set value of attribute "AXMinimized" of w to false
-            if actionName is "resize" then
-                set position of w to {(item 3 of argv) as integer, (item 4 of argv) as integer}
-                set size of w to {(item 5 of argv) as integer, (item 6 of argv) as integer}
-            else
-                tell application "Finder" to set desktopBounds to bounds of window of desktop
-                set screenWidth to item 3 of desktopBounds
-                set screenHeight to item 4 of desktopBounds
-                set xPosition to 0
-                if actionName is "left" or actionName is "right" then
-                    set screenWidth to screenWidth div 2
-                    if actionName is "right" then set xPosition to screenWidth
+            try
+                if value of attribute "AXMinimized" of w is true then
+                    set value of attribute "AXMinimized" of w to false
                 end if
-                set position of w to {xPosition, 25}
-                set size of w to {screenWidth, screenHeight - 25}
+            end try
+            if actionName is "focus" then
+                perform action "AXRaise" of w
+                delay 0.15
+                if frontmost of p and value of attribute "AXMain" of w is true then
+                    return "App window focused."
+                end if
+                error "Could not focus the requested window."
             end if
-            return "Window position: " & (position of w as text) & "; size: " & (size of w as text)
+            if exists attribute "AXFullScreen" of w then
+                if value of attribute "AXFullScreen" of w is true then
+                    set fullscreenTitle to name of w
+                    set value of attribute "AXFullScreen" of w to false
+                    -- System Events may temporarily remove the window during the Spaces animation.
+                    delay 0.8
+                    if titleMarker is "" then set exactTitle to fullscreenTitle
+                    set w to my selectWindow(p, exactTitle, titleMarker)
+                    if value of attribute "AXFullScreen" of w is true then error "The window is still in full screen."
+                end if
+            end if
+
+            if actionName is "resize" then
+                set {targetX, targetY} to position of w
+                set {targetWidth, targetHeight} to size of w
+                if item 3 of argv is not "" then set targetX to (item 3 of argv) as integer
+                if item 4 of argv is not "" then set targetY to (item 4 of argv) as integer
+                if item 5 of argv is not "" then set targetWidth to (item 5 of argv) as integer
+                if item 6 of argv is not "" then set targetHeight to (item 6 of argv) as integer
+            else
+                set {targetX, targetY, targetWidth, targetHeight} to my primaryWorkArea()
+                set leftWidth to targetWidth div 2
+                if actionName is "left" then
+                    set targetWidth to leftWidth
+                else if actionName is "right" then
+                    set targetX to targetX + leftWidth
+                    set targetWidth to targetWidth - leftWidth
+                end if
+            end if
+
+            set requestedSize to {targetWidth, targetHeight}
+            set requestedPosition to {targetX, targetY}
+            repeat with attempt from 1 to 3
+                try
+                    if actionName is not "resize" and position of w is not requestedPosition then
+                        set position of w to requestedPosition
+                    end if
+                    if size of w is not requestedSize then set size of w to requestedSize
+                    if position of w is not requestedPosition then set position of w to requestedPosition
+                    delay 0.15
+                    set {actualX, actualY} to position of w
+                    set {actualWidth, actualHeight} to size of w
+                    exit repeat
+                on error messageText number errorCode
+                    -- Reacquire only an identified window if the app replaced its AX element.
+                    if attempt is 3 or (exactTitle is "" and titleMarker is "") or ¬
+                        errorCode is not in {-1719, -1728, -10000} then error messageText number errorCode
+                    set w to my selectWindow(p, exactTitle, titleMarker)
+                end try
+            end repeat
+            set geometry to "Window position: (" & actualX & ", " & actualY & ¬
+                "). Size: " & actualWidth & " × " & actualHeight & " points."
+            if {actualX, actualY} is requestedPosition then
+                if {actualWidth, actualHeight} is requestedSize then return geometry
+                -- Terminal and similar apps can resize only in whole rows and columns.
+                if actionName is in {"left", "right", "maximize"} then
+                    set widthDifference to actualWidth - targetWidth
+                    set heightDifference to actualHeight - targetHeight
+                    if widthDifference ≥ -16 and widthDifference ≤ 16 and ¬
+                        heightDifference ≥ -16 and heightDifference ≤ 16 then
+                        return geometry & " The app adjusted the size slightly."
+                    end if
+                end if
+            end if
+            return "The app did not apply the requested geometry. " & geometry
         end tell
     end tell
 end run
 '''
 
 
+def _apply_window_action(
+    app_name: str, action: str, *, x: int | None = None, y: int | None = None,
+    width: int | None = None, height: int | None = None, window_title: str = "",
+    title_marker: str = "",
+) -> str:
+    app = APP_ALIASES.get(app_name.strip().lower(), app_name.strip())
+    geometry = ["" if value is None else str(value) for value in (x, y, width, height)]
+    result = _run(["osascript", "-", app, action, *geometry, window_title, title_marker],
+                  script=_WINDOW_SCRIPT)
+    if "(-25211)" in result or "assistive access" in result.lower():
+        return f"{result} Enable Accessibility for the app that launches Max in System Settings."
+    if "(-1743)" in result:
+        return f"{result} Allow the relevant Automation access for the app that launches Max in System Settings."
+    return result
+
+
 @tool
 def manage_app_window(
-    app_name: str,
     action: Literal["list", "focus", "minimize", "maximize", "left", "right", "resize"],
-    x: int = 0, y: int = 25, width: int = 1200, height: int = 800,
+    app_name: str = "",
+    x: int | None = None, y: int | None = None,
+    width: int | None = None, height: int | None = None, window_title: str = "",
 ) -> str:
-    """List/focus/minimize/resize an app's front window; tile left/right or maximize.
+    """Manage the active macOS window or the front window of a named app.
 
-    Tiling uses the primary display. resize uses x/y/width/height in screen points.
+    Omit app_name for the active app. Use left or right to tile to that half
+    of the primary display, or maximize to fill its usable area.
+    For resize, specify width and/or height in points. Omitted dimensions
+    and coordinates keep their current values. Only supply x/y when requested.
+    Other actions are list, focus, and minimize. Supply an exact window_title
+    from list to act on a specific window.
     Requires macOS Accessibility and Automation permissions. Does not close windows.
     """
-    if not app_name.strip() or width < 100 or height < 100:
-        return "Provide an app name and window dimensions of at least 100 points."
-    app = APP_ALIASES.get(app_name.strip().lower(), app_name.strip())
-    return _run(["osascript", "-", app, action, str(x), str(y), str(width), str(height)],
-                script=_WINDOW_SCRIPT)
+    if action == "resize":
+        if width is None and height is None:
+            return "Provide a width or height to resize the window."
+        if any(dimension is not None and dimension < 100 for dimension in (width, height)):
+            return "Window dimensions must be at least 100 points."
+    return _apply_window_action(app_name, action, x=x, y=y, width=width, height=height,
+                                window_title=window_title)
 
 
 @tool

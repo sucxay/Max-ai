@@ -5,6 +5,7 @@ tests/*
 !tests/test_system_app_tools.py
 !tests/test_apple_agent.py
 !tests/test_computer_tools.py
+!tests/test_workspace_tools.py
 tests/manual/
 .playwright-mcp/
 ARCHITECTURE.md
