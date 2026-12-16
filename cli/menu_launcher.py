@@ -37,7 +37,7 @@ def build_app() -> Path:
     subprocess.run([
         "/usr/bin/xcrun", "clang", "-fobjc-arc", "-I", sdk_include,
         str(source), "-L", libdir, "-lpython" + sysconfig.get_config_var("VERSION"),
-        "-framework", "Foundation", "-framework", "AVFoundation", "-o", str(executable),
+        "-framework", "Carbon", "-framework", "Foundation", "-framework", "AVFoundation", "-o", str(executable),
     ], check=True)
     (contents / "Info.plist").write_bytes(plist)
     entitlements_path = app.parent / "max-entitlements.plist"

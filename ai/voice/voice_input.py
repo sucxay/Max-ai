@@ -26,6 +26,7 @@ class VoiceInput:
         on_error: Callable[[str], None],
         transcribe: Callable[[Path], str] | None = None,
     ) -> None:
+        self.level = 0.0
         self.on_transcript = on_transcript
         self.on_transcribing = on_transcribing
         self.on_error = on_error
@@ -100,6 +101,7 @@ class VoiceInput:
             audio, _overflowed = stream.read(chunk_size)
             chunk = np.asarray(audio, dtype=np.int16).reshape(-1)
             rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            self.level = min(1.0, rms / max(1, speech_threshold * 4))
             if not chunks and rms < speech_threshold:
                 if index >= start_timeout_chunks:
                     raise TimeoutError("No speech detected. Check your microphone input and try again.")

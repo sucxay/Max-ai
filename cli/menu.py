@@ -1,6 +1,8 @@
 """Native macOS menu bar UI. AppKit owns the main thread."""
 import asyncio
 import threading
+import math
+import time
 
 import AppKit as A
 import objc
@@ -13,6 +15,68 @@ from cli.requests import stream_reply
 
 def symbol(name, label):
     return A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, label)
+
+
+WIDTH = 540
+SHORTCUT = "⌃⌥⌘M"
+
+
+def color(r, g, b, a=1):
+    return A.NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, a)
+
+
+class ListeningSurface(A.NSView):
+    timer = None
+    voice = None
+    amplitude = 0.0
+
+    @objc.python_method
+    def listen(self, voice):
+        if self.timer:
+            self.timer.invalidate()
+            self.timer = None
+        self.voice = voice
+        self.amplitude = 0.0
+        self.still = A.NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        if voice and not self.still:
+            self.timer = A.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                1 / 30, self, "tick:", None, True)
+        self.setNeedsDisplay_(True)
+
+    def tick_(self, timer):
+        self.amplitude += (self.voice.level - self.amplitude) * 0.35
+        self.setNeedsDisplay_(True)
+
+    def drawRect_(self, rect):
+        bounds = self.bounds()
+        if self.voice:
+            t = 0 if self.still else time.monotonic()
+            pulse = 0.07 * math.sin(2 * t) + 0.13 * self.amplitude
+            purple = color(.39 + pulse, .14, .72 + pulse)
+            blue = color(.04, .27 + pulse, .76 + pulse)
+            black = color(0, 0, 0)
+            # Each transition straddles a third boundary symmetrically.
+            gradient = A.NSGradient.alloc().initWithColors_atLocations_colorSpace_(
+                [purple, purple, blue, blue, black, black],
+                [0, .21, 2 / 3 - .21, 1 / 3 + .21, .79, 1],
+                A.NSColorSpace.sRGBColorSpace())
+            gradient.drawInRect_angle_(bounds, 0)
+            color(1, 1, 1, .93).setFill()
+            for i in range(-32, 33):
+                envelope = math.cos(i * math.pi / 66) ** 2
+                wave = abs(math.sin(i * .34 + 3 * t) * math.cos(i * .12 - 2 * t))
+                height = 3 + envelope * (10 + 46 * self.amplitude) * wave
+                bar = A.NSMakeRect(WIDTH / 2 + 6 * i - 1.5, 105 - height / 2, 3, height)
+                A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(bar, 1.5, 1.5).fill()
+        else:
+            color(.085, .085, .10).setFill()
+            A.NSRectFill(bounds)
+        color(1, 1, 1, .085).setFill()
+        A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            A.NSMakeRect(16, 16, 508, 54), 16, 16).fill()
+        color(1, 1, 1, .16).setStroke()
+        A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            A.NSInsetRect(bounds, .5, .5), 23.5, 23.5).stroke()
 
 
 class MaxPanel(A.NSPanel):
@@ -32,11 +96,15 @@ class MaxMenu(A.NSObject):
         icon.setToolTip_("Ask Max")
         icon.setTarget_(self)
         icon.setAction_("toggle:")
+        from _max_app_host import register_shortcut
+        self.shortcut = register_shortcut(lambda: callAfter(self.toggle_, None))
+        if self.shortcut:
+            icon.setToolTip_(f"Toggle Max  {SHORTCUT}")
         self.buildPanel()
 
     def buildPanel(self):
         panel = self.panel = MaxPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            A.NSMakeRect(0, 0, 484, 380), A.NSWindowStyleMaskBorderless,
+            A.NSMakeRect(0, 0, WIDTH, 136), A.NSWindowStyleMaskBorderless,
             A.NSBackingStoreBuffered, False)
         panel.setOpaque_(False)
         panel.setBackgroundColor_(A.NSColor.clearColor())
@@ -46,9 +114,7 @@ class MaxMenu(A.NSObject):
         panel.setCollectionBehavior_(A.NSWindowCollectionBehaviorMoveToActiveSpace |
                                      A.NSWindowCollectionBehaviorFullScreenAuxiliary)
         panel.setAppearance_(A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua))
-        root = A.NSVisualEffectView.alloc().initWithFrame_(panel.contentView().bounds())
-        root.setMaterial_(A.NSVisualEffectMaterialHUDWindow)
-        root.setState_(A.NSVisualEffectStateActive)
+        root = self.surface = ListeningSurface.alloc().initWithFrame_(panel.contentView().bounds())
         root.setWantsLayer_(True)
         root.layer().setCornerRadius_(24)
         root.layer().setMasksToBounds_(True)
@@ -65,42 +131,53 @@ class MaxMenu(A.NSObject):
             b.setToolTip_(title)
             return add(b, x, y, size, size)
 
-        brand = add(A.NSImageView.alloc().init(), 22, 329, 30, 30)
-        brand.setImage_(symbol("waveform.circle.fill", "Max"))
+        brand = add(A.NSImageView.alloc().init(), 22, 88, 24, 24)
+        brand.setImage_(symbol("waveform", "Max"))
         brand.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
-        brand.setContentTintColor_(A.NSColor.systemTealColor())
-        name = add(A.NSTextField.labelWithString_("Max"), 60, 332, 50, 24)
-        name.setFont_(A.NSFont.boldSystemFontOfSize_(19))
-        self.status = add(A.NSTextField.labelWithString_("Ready"), 113, 334, 230, 18)
-        self.status.setTextColor_(A.NSColor.secondaryLabelColor())
-        self.clearButton = button("square.and.pencil", "New conversation", "clear:", 356, 329)
-        button("power", "Quit Max", "quit:", 396, 329)
-        button("xmark", "Hide Max", "toggle:", 436, 329)
+        name = add(A.NSTextField.labelWithString_("Max"), 53, 89, 43, 23)
+        name.setFont_(A.NSFont.systemFontOfSize_weight_(18, A.NSFontWeightSemibold))
+        self.status = add(A.NSTextField.labelWithString_(""), 102, 90, 225, 18)
+        self.status.setTextColor_(color(1, 1, 1, .8))
+        if self.shortcut:
+            shortcut = A.NSButton.buttonWithTitle_target_action_(SHORTCUT, self, "toggle:")
+            shortcut.setBordered_(False)
+            shortcut.setFont_(A.NSFont.systemFontOfSize_(13))
+            shortcut.setToolTip_("Show or hide Max · Control Option Command M")
+            add(shortcut, 332, 85, 68, 30)
+        self.clearButton = button("square.and.pencil", "New conversation", "clear:", 410, 85)
+        button("power", "Quit Max", "quit:", 450, 85)
+        button("xmark", "Hide Max", "toggle:", 490, 85)
+        for view in root.subviews():
+            view.setAutoresizingMask_(A.NSViewMinYMargin)
 
-        scroll = add(A.NSScrollView.alloc().init(), 19, 86, 446, 222)
+        scroll = self.scroll = add(A.NSScrollView.alloc().init(), 20, 86, 500, 214)
+        scroll.setHidden_(True)
         scroll.setDrawsBackground_(False)
         scroll.setHasVerticalScroller_(True)
         scroll.setAutohidesScrollers_(True)
-        self.output = A.NSTextView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 446, 222))
+        self.output = A.NSTextView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 500, 214))
         self.output.setEditable_(False)
         self.output.setDrawsBackground_(False)
-        self.output.setFont_(A.NSFont.systemFontOfSize_(18))
+        self.output.setFont_(A.NSFont.systemFontOfSize_(17))
         self.output.setTextColor_(A.NSColor.labelColor())
         self.output.setAutoresizingMask_(A.NSViewWidthSizable)
         self.output.textContainer().setWidthTracksTextView_(True)
         scroll.setDocumentView_(self.output)
-        self.output.setString_("What can I help with?")
-        field = self.field = add(A.NSTextField.alloc().init(), 20, 21, 353, 38)
-        field.setBezelStyle_(A.NSTextFieldRoundedBezel)
-        field.setFont_(A.NSFont.systemFontOfSize_(17))
-        field.setPlaceholderString_(" Ask Max anything…")
+        field = self.field = add(A.NSTextField.alloc().init(), 32, 31, 390, 24)
+        field.setBezeled_(False)
+        field.setDrawsBackground_(False)
+        field.setFocusRingType_(A.NSFocusRingTypeNone)
+        field.setFont_(A.NSFont.systemFontOfSize_(18))
+        field.setPlaceholderAttributedString_(A.NSAttributedString.alloc().initWithString_attributes_(
+            "Ask Max anything", {A.NSForegroundColorAttributeName: color(1, 1, 1, .58),
+                                 A.NSFontAttributeName: field.font()}))
         field.setTarget_(self)
         field.setAction_("send:")
         field.cell().setScrollable_(True)
         field.cell().setSendsActionOnEndEditing_(False)
-        self.mic = button("mic.fill", "Speak to Max", "listen:", 380, 21, 38)
-        self.sendButton = button("arrow.up.circle.fill", "Send", "send:", 424, 21, 38)
-        self.sendButton.setContentTintColor_(A.NSColor.systemTealColor())
+        self.mic = button("mic.fill", "Speak to Max", "listen:", 426, 24, 38)
+        self.sendButton = button("arrow.up.circle.fill", "Send", "send:", 474, 24, 38)
+        self.sendButton.setContentTintColor_(A.NSColor.whiteColor())
         self.sendButton.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
 
     def toggle_(self, sender):
@@ -108,22 +185,36 @@ class MaxMenu(A.NSObject):
             self.panel.orderOut_(None)
             self.stopVoice()
             return
-        window = self.item.button().window()
-        screen = window.screen().visibleFrame()
-        x = min(A.NSMidX(window.frame()) - 242, A.NSMaxX(screen) - 496)
-        self.panel.setFrameTopLeftPoint_((max(A.NSMinX(screen) + 12, x), A.NSMaxY(screen) - 10))
+        mouse = A.NSEvent.mouseLocation()
+        display = next((screen for screen in A.NSScreen.screens()
+                        if A.NSPointInRect(mouse, screen.frame())), A.NSScreen.mainScreen())
+        screen = display.visibleFrame()
+        self.panel.setFrameTopLeftPoint_((round(A.NSMidX(screen) - WIDTH / 2), A.NSMaxY(screen) - 12))
         A.NSApp.activateIgnoringOtherApps_(True)
         self.panel.makeKeyAndOrderFront_(None)
         self.panel.makeFirstResponder_(self.field)
 
+    @objc.python_method
+    def layoutPanel(self, listening=False):
+        show_text = bool(self.output.string()) and not listening
+        height = 218 if listening else 376 if show_text else 136
+        frame = self.panel.frame()
+        self.scroll.setHidden_(not show_text)
+        self.panel.setFrame_display_(A.NSMakeRect(frame.origin.x, A.NSMaxY(frame) - height,
+                                                  WIDTH, height), True)
+        self.surface.listen(self.voice if listening else None)
+
     def clear_(self, sender):
         self.history.clear()
-        self.output.setString_("What can I help with?")
+        self.output.setString_("")
+        self.layoutPanel()
         self.field.setStringValue_("")
 
     @objc.python_method
     def busy(self, active, status):
-        self.status.setStringValue_(status)
+        self.status.setStringValue_("" if status == "Ready" else status)
+        self.layoutPanel(listening=status == "Listening…")
+        self.mic.setToolTip_("Cancel" if self.voice else "Speak to Max")
         for control in (self.field, self.sendButton, self.clearButton):
             control.setEnabled_(not active)
         self.mic.setEnabled_(not active or self.voice is not None)
@@ -178,7 +269,7 @@ class MaxMenu(A.NSObject):
         if voice is not self.voice:
             return
         if kind == "status":
-            self.status.setStringValue_(value)
+            self.busy(True, value)
             return
         self.voice = None
         if kind == "error":
@@ -197,9 +288,9 @@ class MaxMenu(A.NSObject):
         if not message or self.pending or self.voice:
             return
         self.field.setStringValue_("")
-        self.busy(True, "Thinking…")
         self.question = message
         self.output.setString_(message)
+        self.busy(True, "Thinking…")
         self.pending = asyncio.run_coroutine_threadsafe(self.ask(message), self.loop)
 
     @objc.python_method

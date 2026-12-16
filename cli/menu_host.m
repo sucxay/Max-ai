@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
+#import <Carbon/Carbon.h>
 #include <Python.h>
 #include <unistd.h>
 
@@ -24,7 +25,39 @@ static PyObject *request_microphone(PyObject *self, PyObject *callback) {
     Py_RETURN_NONE;
 }
 
+static OSStatus toggle_panel(EventHandlerCallRef next, EventRef event, void *context) {
+    EventHotKeyID key;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                          NULL, sizeof(key), NULL, &key) != noErr ||
+        key.signature != 'MaxV' || key.id != 1) return eventNotHandledErr;
+
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyObject *callback = (PyObject *)context;
+    PyObject *result = PyObject_CallNoArgs(callback);
+    if (!result) PyErr_WriteUnraisable(callback);
+    Py_XDECREF(result);
+    PyGILState_Release(state);
+    return noErr;
+}
+
+static PyObject *register_shortcut(PyObject *self, PyObject *callback) {
+    EventHotKeyRef shortcut;
+    EventHotKeyID key = {'MaxV', 1};
+    EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
+    EventHandlerRef handler;
+    if (InstallApplicationEventHandler(toggle_panel, 1, &type, callback, &handler) != noErr)
+        Py_RETURN_FALSE;
+    if (RegisterEventHotKey(kVK_ANSI_M, cmdKey | optionKey | controlKey, key,
+                            GetApplicationEventTarget(), 0, &shortcut) != noErr) {
+        RemoveEventHandler(handler);
+        Py_RETURN_FALSE;
+    }
+    Py_INCREF(callback);  // The handler lives for the lifetime of the app.
+    Py_RETURN_TRUE;
+}
+
 static PyMethodDef methods[] = {
+    {"register_shortcut", register_shortcut, METH_O, NULL},
     {"microphone_status", microphone_status, METH_NOARGS, NULL},
     {"request_microphone", request_microphone, METH_O, NULL},
     {NULL, NULL, 0, NULL}

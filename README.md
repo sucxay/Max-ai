@@ -98,7 +98,9 @@ measured in 80 ms blocks. If pauses cut off your sentences, set
 
 Run `uv run max-menu` from the project folder. The first launch uses the macOS
 Command Line Tools to build and sign a local `build/Max.app`. Click the
-waveform in the upper-right menu bar to show or hide Max. Type and press Return
+waveform in the menu bar or press Control–Option–Command–M to toggle Max
+at the top center of the display under the pointer. The keyboard shortcut
+appears in the panel when macOS registers it. Type and press Return
 or click the microphone to record and submit one spoken request. Allow microphone
 access for Max when prompted. If you previously declined, enable Max in
 System Settings → Privacy & Security → Microphone. Click stop or hide the panel
