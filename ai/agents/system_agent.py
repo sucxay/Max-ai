@@ -1,3 +1,5 @@
+from functools import cache
+
 from langchain.agents import create_agent 
 from ai.tools.system import system_volume, system_brightness, open_app, type_in_app, send_app_prompt
 from ai.llm.llm import get_llm 
@@ -9,6 +11,7 @@ from ai.tools.workspace import setup_workspace
 
 
 
+@cache
 def system_agent():
     agent = create_agent(
         model = get_llm(), 

@@ -87,3 +87,22 @@ python -B -m unittest discover -s tests -p test_apple_agent.py
 
 Other scripts in `tests` are manual integrations and can access the microphone,
 open apps, or call live services; run them individually when needed.
+
+## Voice timing
+
+Run `/voice` to capture one request. Max stops after 640 ms of quiet,
+measured in 80 ms blocks. If pauses cut off your sentences, set
+`MAX_VOICE_SILENCE_MS=1200` in `.env` to restore the previous timing.
+
+## macOS menu bar
+
+Run `uv run max-menu` from the project folder. The first launch uses the macOS
+Command Line Tools to build and sign a local `build/Max.app`. Click the
+waveform in the upper-right menu bar to show or hide Max. Type and press Return
+or click the microphone to record and submit one spoken request. Allow microphone
+access for Max when prompted. If you previously declined, enable Max in
+System Settings → Privacy & Security → Microphone. Click stop or hide the panel
+to cancel capture.
+Replies stream into the panel. Hiding it keeps submitted tasks running.
+The pencil starts a new conversation and the power button quits Max.
+Use `uv run max` for the terminal interface.

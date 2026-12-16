@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -85,7 +86,10 @@ class VoiceInput:
         chunk_size = 1280
         speech_threshold = float(os.getenv("MAX_VOICE_RMS_THRESHOLD", "450"))
         start_timeout_chunks = int(10.0 * sample_rate / chunk_size)
-        silence_limit_chunks = int(1.2 * sample_rate / chunk_size)
+        silence_ms = int(os.getenv("MAX_VOICE_SILENCE_MS", "640"))
+        if not 1 <= silence_ms <= 30000:
+            raise ValueError("MAX_VOICE_SILENCE_MS must be between 1 and 30000")
+        silence_limit_chunks = math.ceil(silence_ms * sample_rate / (1000 * chunk_size))
         max_chunks = int(30.0 * sample_rate / chunk_size)
         silence_chunks = 0
         chunks = []
@@ -98,7 +102,7 @@ class VoiceInput:
             rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
             if not chunks and rms < speech_threshold:
                 if index >= start_timeout_chunks:
-                    raise TimeoutError("No speech detected. Run /voice and try again.")
+                    raise TimeoutError("No speech detected. Check your microphone input and try again.")
                 continue
 
             chunks.append(chunk)
@@ -138,7 +142,26 @@ class VoiceInput:
             if _parakeet_model is None or _parakeet_model_name != model_name:
                 _parakeet_model = from_pretrained(model_name)
                 _parakeet_model_name = model_name
-            transcript = _parakeet_model.transcribe(str(audio_path)).text.strip()
+            with wave.open(str(audio_path), "rb") as wav_file:
+                compatible = (
+                    wav_file.getnchannels() == 1
+                    and wav_file.getsampwidth() == 2
+                    and wav_file.getframerate() == _parakeet_model.preprocessor_config.sample_rate
+                )
+                if compatible:
+                    pcm = wav_file.readframes(wav_file.getnframes())
+            if compatible:
+                # Parakeet's file API invokes FFmpeg even for matching PCM WAV.
+                import mlx.core as mx
+                import numpy as np
+                from parakeet_mlx.audio import get_logmel
+
+                samples = mx.array(np.frombuffer(pcm, dtype="<i2")).astype(mx.float32) / 32768.0
+                mel = get_logmel(samples, _parakeet_model.preprocessor_config)
+                result = _parakeet_model.generate(mel)[0]
+            else:
+                result = _parakeet_model.transcribe(str(audio_path))
+            transcript = result.text.strip()
             if not transcript:
                 raise RuntimeError("Parakeet returned an empty transcript.")
             return transcript

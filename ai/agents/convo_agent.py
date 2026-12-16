@@ -1,10 +1,13 @@
 """General conversation agent for requests that do not need a specialist."""
 
+from functools import cache
+
 from langchain.agents import create_agent
 
 from ai.llm.llm import get_llm
 
 
+@cache
 def convo_agent():
     """Build the general purpose, tool-free conversation agent."""
     return create_agent(

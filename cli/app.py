@@ -14,6 +14,7 @@ from textual.events import Resize
 from textual.widgets import Input, Static
 
 from ai.router.graph import voice_graph
+from cli.requests import _with_history
 from cli.animation.states import MascotState
 from cli.widgets.chat_view import ChatView
 from cli.widgets.mascot import Mascot
@@ -25,20 +26,6 @@ try:
 except ValueError:
     SLEEP_AFTER_SECONDS = 90
 SPECIALISTS = {"apple", "browser", "system", "file", "convo"}
-
-
-def _with_history(message: str, history: list[dict[str, str]]) -> str:
-    if not history:
-        return message
-    previous = "\n\n".join(
-        f"User: {turn['user']}\nMax: {turn['response']}" for turn in history
-    )
-    return (
-        "Use conversation history only when it helps with the current request. The final "
-        "section is the current request. Preserve relevant details in the task sent to "
-        "the selected specialist.\n\n"
-        f"Conversation history:\n{previous}\n\nCurrent user request:\n{message}"
-    )
 
 
 class MaxApp(App[None]):
