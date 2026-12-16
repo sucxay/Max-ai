@@ -6,9 +6,10 @@ from pathlib import Path
 import subprocess
 from typing import Literal
 
+from ai.cancellation import run_process, check_cancelled
 from langchain.tools import tool
 
-from ai.tools.system import APP_ALIASES
+from ai.tools.system import APP_ALIASES, permission_hint
 
 ROOTS = [Path.home() / name for name in ("Desktop", "Documents", "Downloads")]
 COMMAND_APPROVALS = Path.home() / ".config" / "max" / "approved_commands.json"
@@ -24,7 +25,7 @@ def _local_path(path: str) -> Path:
 
 def _run(argv: list[str], *, cwd=None, script=None, timeout=20) -> str:
     try:
-        result = subprocess.run(
+        result = run_process(
             argv, cwd=cwd, input=script, capture_output=True, text=True,
             check=True, timeout=timeout,
         )
@@ -45,6 +46,7 @@ def _search_local_items(name: str, kind: str, *, exact: bool = False) -> tuple[l
         if not root.is_dir():
             continue
         for base, dirs, files in os.walk(root, followlinks=False):
+            check_cancelled()
             visited += 1
             if visited > 10000:
                 return matches, "Search limit reached; narrow the folder/name."
@@ -332,9 +334,9 @@ def _apply_window_action(
     result = _run(["osascript", "-", app, action, *geometry, window_title, title_marker],
                   script=_WINDOW_SCRIPT)
     if "(-25211)" in result or "assistive access" in result.lower():
-        return f"{result} Enable Accessibility for the app that launches Max in System Settings."
+        return f"{result} {permission_hint('Accessibility')}"
     if "(-1743)" in result:
-        return f"{result} Allow the relevant Automation access for the app that launches Max in System Settings."
+        return f"{result} {permission_hint('Automation')}"
     return result
 
 

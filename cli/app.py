@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import asyncio
 import logging
+import threading
 import time
 from pathlib import Path
 from rich.markdown import Markdown
@@ -14,7 +15,9 @@ from textual.events import Resize
 from textual.widgets import Input, Static
 
 from ai.router.graph import voice_graph
-from cli.requests import _with_history
+from ai.cancellation import check_cancelled, stop_signal
+from cli.requests import _with_history, is_stop_request
+from cli import private_login
 from cli.animation.states import MascotState
 from cli.widgets.chat_view import ChatView
 from cli.widgets.mascot import Mascot
@@ -39,6 +42,7 @@ class MaxApp(App[None]):
         self.history: list[dict[str, str]] = []
         self.last_activity = time.monotonic()
         self.request_running = False
+        self._cancel_event = None
         self._request_tasks: set[asyncio.Task] = set()
         self._terminal_timer = None
         self._voice_input: VoiceInput | None = None
@@ -53,7 +57,7 @@ class MaxApp(App[None]):
         with Horizontal(id="input-row"):
             yield Static("›", id="input-prompt")
             yield Input(placeholder="Ask Max anything…", id="request-input")
-        yield Static("/help   /voice   /clear   /history   /reset   /exit", id="command-help")
+        yield Static("/help   /voice   /stop   /clear   /history   /reset   /exit", id="command-help")
 
     def on_mount(self) -> None:
         chat = self.query_one(ChatView)
@@ -70,8 +74,9 @@ class MaxApp(App[None]):
         self._voice_input = None
         if self.request_running:
             return
-        self.query_one(ChatView).add_status(f"Heard: {transcript}", "dim")
-        self._submit_message(transcript)
+        if not private_login.is_private(transcript):
+            self.query_one(ChatView).add_status(f"Heard: {transcript}", "dim")
+        self._submit_message(transcript, spoken=True)
 
     def _on_voice_error(self, message: str) -> None:
         self._voice_input = None
@@ -161,29 +166,50 @@ class MaxApp(App[None]):
         self._touch()
         if not message:
             return
+        if message.casefold() == "/stop" or (self.request_running and is_stop_request(message)):
+            self._stop_request()
+            return
         if message.startswith("/"):
             self._handle_command(message.casefold())
             return
         self._submit_message(message)
 
-    def _submit_message(self, message: str) -> None:
+    def _submit_message(self, message: str, *, spoken=False) -> None:
         if not message or self.request_running:
             return
         self._touch()
-        self.query_one(ChatView).add_user(message)
+        self.query_one(ChatView).add_user("Private login" if private_login.is_private(message) else message)
         self._mascot().set_state(MascotState.THINKING)
         self._set_status("THINKING")
-        task = asyncio.create_task(self.run_request(message))
+        self._cancel_event = threading.Event()
+        token = stop_signal.set(self._cancel_event)
+        try:
+            task = asyncio.create_task(self.run_request(message, spoken=spoken))
+        finally:
+            stop_signal.reset(token)
         self._request_tasks.add(task)
         task.add_done_callback(self._request_tasks.discard)
         self.request_running = True
+
+    def _stop_request(self) -> None:
+        if not self.request_running:
+            self.query_one(ChatView).add_status("No task running.", "dim")
+            return
+        self._cancel_event.set()
+        for task in self._request_tasks:
+            if not task.done():
+                task.cancel()
+        self.request_running = False
+        self._mascot().set_state(MascotState.IDLE)
+        self._set_status("READY")
+        self.query_one(ChatView).add_status("Stopped.", "yellow")
 
     def _handle_command(self, command: str) -> None:
         chat = self.query_one(ChatView)
         if command == "/exit":
             self.exit()
         elif command == "/help":
-            chat.add_status("Commands: /help · /voice · /clear · /history · /reset · /exit", "cyan")
+            chat.add_status("Commands: /help · /voice · /stop · /clear · /history · /reset · /exit", "cyan")
         elif command == "/voice":
             if self.request_running:
                 chat.add_status("Wait for the current request to finish before using /voice.", "yellow")
@@ -226,7 +252,7 @@ class MaxApp(App[None]):
         else:
             chat.add_status(f"Unknown command: {command}. Use /help.", "bold red")
 
-    async def run_request(self, message: str) -> None:
+    async def run_request(self, message: str, *, spoken=False) -> None:
         chat = self.query_one(ChatView)
         input_box = self.query_one(Input)
         self.request_running = True
@@ -234,6 +260,18 @@ class MaxApp(App[None]):
             self._terminal_timer.stop()
             self._terminal_timer = None
         self._touch()
+        if private_login.is_private(message):
+            try:
+                reply = await private_login.remember(message, spoken=spoken)
+                check_cancelled()
+                chat.add_assistant(reply)
+            finally:
+                if self._cancel_event is stop_signal.get():
+                    self.request_running = False
+                    self._mascot().set_state(MascotState.IDLE)
+                    self._set_status("READY")
+                    input_box.focus()
+            return
         initial_state = {
             "current_request": message,
             "user_input": _with_history(message, self.history),
@@ -246,6 +284,7 @@ class MaxApp(App[None]):
         selected_agent = ""
         try:
             async for updates in voice_graph.astream(initial_state, stream_mode="updates"):
+                check_cancelled()
                 router_update = updates.get("router")
                 if router_update:
                     selected_agent = str(router_update.get("agent") or "")
@@ -258,6 +297,7 @@ class MaxApp(App[None]):
                     if node_name in SPECIALISTS and isinstance(node_update, dict):
                         response = str(node_update.get("response") or "")
 
+            check_cancelled()
             if not selected_agent:
                 raise RuntimeError("The router did not select a specialist agent.")
             chat.add_assistant(response)
@@ -268,18 +308,16 @@ class MaxApp(App[None]):
             self._set_status("SUCCESS")
             self._return_to_idle_after_animation(MascotState.SUCCESS)
         except Exception as exc:
+            check_cancelled()
             chat.add_status(f"Request failed: {exc}", "bold red")
             self._mascot().set_state(MascotState.ERROR)
             self._set_status("ERROR")
             self._return_to_idle_after_animation(MascotState.ERROR)
         finally:
-            current_task = asyncio.current_task()
-            self.request_running = any(
-                task is not current_task and not task.done()
-                for task in self._request_tasks
-            )
-            input_box.focus()
-            self.last_activity = time.monotonic()
+            if self._cancel_event is stop_signal.get():
+                self.request_running = False
+                input_box.focus()
+                self.last_activity = time.monotonic()
 
     def _return_to_idle_after_animation(self, expected_state: MascotState) -> None:
         def return_to_idle() -> None:
@@ -307,7 +345,8 @@ async def main() -> None:
     finally:
         if app is not None and app._request_tasks:
             await asyncio.gather(*tuple(app._request_tasks), return_exceptions=True)
-        await close_browser_agent()
+        from ai.agents import login
+        await asyncio.gather(close_browser_agent(), login.shutdown(), return_exceptions=True)
 
 
 def run() -> None:

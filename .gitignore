@@ -1,8 +1,10 @@
 .env
+.DS_Store
 tests/*
 !tests/test_voice.py
 !tests/test_voice_endpoint.py
 !tests/test_menu_stream.py
+!tests/test_login_memory.py
 !tests/test_browser_lifecycle.py
 !tests/test_system_app_tools.py
 !tests/test_apple_agent.py

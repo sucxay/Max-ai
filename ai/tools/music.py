@@ -1,9 +1,29 @@
 """Native Music controls supplementing the Apple MCP server's app tools."""
 
+import re
 import subprocess
 from typing import Literal
+from urllib.parse import quote
 
+from ai.cancellation import run_process
 from langchain.tools import tool
+
+
+def music_search_query(request: str) -> str | None:
+    """Recognize standalone Music searches before the generic web search route."""
+    match = re.fullmatch(
+        r"\s*(?:max,?\s+)?(?:please\s+)?(?:"
+        r"(?:open|launch)\s+(?:apple\s+)?music,?\s+(?:and\s+)?search\s+(?:for\s+)?(.+)"
+        r"|search\s+apple\s+music\s+for\s+(.+)"
+        r"|search\s+(?:for\s+)?(.+?)\s+(?:in|on)\s+apple\s+music"
+        r")", request.strip().removesuffix("."), re.I,
+    )
+    if not match:
+        return None
+    query = next(group for group in match.groups() if group).strip()
+    if re.search(r"\b(?:library|(?:and|then)\s+(?:play|add|open|send|show|queue))\b", query, re.I):
+        return None
+    return query or None
 
 
 _MUSIC_SCRIPT = '''
@@ -64,29 +84,39 @@ end run
 @tool
 def apple_music(
     action: Literal["play", "pause", "stop", "next", "previous", "now_playing",
-                    "search", "list_playlists", "play_playlist", "set_volume"],
+                    "search", "search_catalog", "list_playlists", "play_playlist", "set_volume"],
     query: str = "",
     volume: int = 50,
 ) -> str:
     """Control Apple Music on this Mac and return its playback state.
 
     play: resume, or search the user's library by query and play its first match.
+    search_catalog: open a search in the Music app without playing a result.
     search: find up to 20 library tracks. play_playlist: exact playlist name in query.
     Other actions: pause, stop, next, previous, now_playing, list_playlists,
-    set_volume (0–100, Music only). Search does not search the subscription catalog.
+    set_volume (0–100, Music only).
     Requires macOS Automation permission for Music. Do not invent matches or retries.
     """
-    if action in {"search", "play_playlist"} and not query.strip():
+    if action in {"search", "search_catalog", "play_playlist"} and not query.strip():
         return f"A query is required for {action}."
     if not 0 <= volume <= 100:
         return "Music volume must be between 0 and 100."
     try:
-        result = subprocess.run(
+        if action == "search_catalog":
+            url = "music://music.apple.com/search?term=" + quote(query.strip(), safe="")
+            run_process(
+                ["/usr/bin/open", "-b", "com.apple.Music", url],
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+            return f"Opened Apple Music search for {query}."
+        result = run_process(
             ["osascript", "-", action, query, str(volume)], input=_MUSIC_SCRIPT,
             check=True, capture_output=True, text=True, timeout=30,
         )
         return result.stdout.strip() or "Music returned no status; the result could not be verified."
     except subprocess.CalledProcessError as exc:
+        if action == "search_catalog":
+            return "Could not open the search in Apple Music."
         return f"Music action failed: {exc.stderr.strip()}. Check macOS Automation permission for Music."
     except subprocess.TimeoutExpired:
         return "Music did not respond in time. Check the app before retrying; the action may have completed."

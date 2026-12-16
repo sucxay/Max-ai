@@ -1,4 +1,14 @@
 """Shared request context and menu bar response streaming."""
+import re
+
+
+def is_stop_request(message: str) -> bool:
+    return bool(re.fullmatch(
+        r"\s*(?:max[,:]?\s+)?(?:please\s+)?(?:stop|cancel|abort)"
+        r"(?:\s+(?:doing\s+)?(?:(?:the|this|my|your)\s+)?(?:current\s+)?"
+        r"(?:task|request|it|that|this|working|generating|what you(?:'re|’re| are) doing))?"
+        r"(?:[,\s]+(?:now|please|max))?[.!?]*\s*", message, re.I,
+    ))
 
 def _with_history(message: str, history: list[dict[str, str]]) -> str:
     if not history:

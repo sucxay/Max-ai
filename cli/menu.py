@@ -10,7 +10,9 @@ from dotenv import load_dotenv
 from PyObjCTools.AppHelper import callAfter
 
 from ai.voice.voice_input import VoiceInput
-from cli.requests import stream_reply
+from ai.cancellation import stop_signal
+from cli.requests import is_stop_request, stream_reply
+from cli import private_login
 
 
 def symbol(name, label):
@@ -18,6 +20,7 @@ def symbol(name, label):
 
 
 WIDTH = 540
+BACKGROUND_ALPHA = 0.5
 SHORTCUT = "⌃⌥⌘M"
 
 
@@ -29,6 +32,9 @@ class ListeningSurface(A.NSView):
     timer = None
     voice = None
     amplitude = 0.0
+
+    def mouseDownCanMoveWindow(self):
+        return True
 
     @objc.python_method
     def listen(self, voice):
@@ -52,9 +58,9 @@ class ListeningSurface(A.NSView):
         if self.voice:
             t = 0 if self.still else time.monotonic()
             pulse = 0.07 * math.sin(2 * t) + 0.13 * self.amplitude
-            purple = color(.39 + pulse, .14, .72 + pulse)
-            blue = color(.04, .27 + pulse, .76 + pulse)
-            black = color(0, 0, 0)
+            purple = color(.39 + pulse, .14, .72 + pulse, BACKGROUND_ALPHA)
+            blue = color(.04, .27 + pulse, .76 + pulse, BACKGROUND_ALPHA)
+            black = color(0, 0, 0, BACKGROUND_ALPHA)
             # Each transition straddles a third boundary symmetrically.
             gradient = A.NSGradient.alloc().initWithColors_atLocations_colorSpace_(
                 [purple, purple, blue, blue, black, black],
@@ -69,7 +75,7 @@ class ListeningSurface(A.NSView):
                 bar = A.NSMakeRect(WIDTH / 2 + 6 * i - 1.5, 105 - height / 2, 3, height)
                 A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(bar, 1.5, 1.5).fill()
         else:
-            color(.085, .085, .10).setFill()
+            color(.085, .085, .10, BACKGROUND_ALPHA).setFill()
             A.NSRectFill(bounds)
         color(1, 1, 1, .085).setFill()
         A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
@@ -88,6 +94,7 @@ class MaxMenu(A.NSObject):
     def applicationDidFinishLaunching_(self, notification):
         self.history = []
         self.voice = self.pending = None
+        self.cancelEvent = None
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.item = A.NSStatusBar.systemStatusBar().statusItemWithLength_(A.NSSquareStatusItemLength)
@@ -107,6 +114,9 @@ class MaxMenu(A.NSObject):
             A.NSMakeRect(0, 0, WIDTH, 136), A.NSWindowStyleMaskBorderless,
             A.NSBackingStoreBuffered, False)
         panel.setOpaque_(False)
+        panel.setMovable_(True)
+        panel.setMovableByWindowBackground_(True)
+        self.positions = {}
         panel.setBackgroundColor_(A.NSColor.clearColor())
         panel.setLevel_(A.NSFloatingWindowLevel)
         panel.setHasShadow_(True)
@@ -179,9 +189,18 @@ class MaxMenu(A.NSObject):
         self.sendButton = button("arrow.up.circle.fill", "Send", "send:", 474, 24, 38)
         self.sendButton.setContentTintColor_(A.NSColor.whiteColor())
         self.sendButton.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
+        self.stopButton = button("stop.circle.fill", "Stop task", "stopTask:", 474, 24, 38)
+        self.stopButton.setContentTintColor_(A.NSColor.systemRedColor())
+        self.stopButton.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
+        self.stopButton.setHidden_(True)
 
     def toggle_(self, sender):
         if self.panel.isVisible():
+            display = self.panel.screen()
+            if display:
+                frame = self.panel.frame()
+                self.positions[display.deviceDescription()["NSScreenNumber"]] = (
+                    frame.origin.x, A.NSMaxY(frame))
             self.panel.orderOut_(None)
             self.stopVoice()
             return
@@ -189,10 +208,18 @@ class MaxMenu(A.NSObject):
         display = next((screen for screen in A.NSScreen.screens()
                         if A.NSPointInRect(mouse, screen.frame())), A.NSScreen.mainScreen())
         screen = display.visibleFrame()
-        self.panel.setFrameTopLeftPoint_((round(A.NSMidX(screen) - WIDTH / 2), A.NSMaxY(screen) - 12))
+        default = (round(A.NSMidX(screen) - WIDTH / 2), A.NSMaxY(screen) - 12)
+        left, top = self.positions.get(display.deviceDescription()["NSScreenNumber"], default)
+        self.positionPanel(screen, left, top, self.panel.frame().size.height)
         A.NSApp.activateIgnoringOtherApps_(True)
         self.panel.makeKeyAndOrderFront_(None)
         self.panel.makeFirstResponder_(self.field)
+
+    @objc.python_method
+    def positionPanel(self, screen, left, top, height):
+        left = max(A.NSMinX(screen), min(left, A.NSMaxX(screen) - WIDTH))
+        top = min(A.NSMaxY(screen), max(top, A.NSMinY(screen) + height))
+        self.panel.setFrame_display_(A.NSMakeRect(left, top - height, WIDTH, height), True)
 
     @objc.python_method
     def layoutPanel(self, listening=False):
@@ -200,8 +227,8 @@ class MaxMenu(A.NSObject):
         height = 218 if listening else 376 if show_text else 136
         frame = self.panel.frame()
         self.scroll.setHidden_(not show_text)
-        self.panel.setFrame_display_(A.NSMakeRect(frame.origin.x, A.NSMaxY(frame) - height,
-                                                  WIDTH, height), True)
+        display = self.panel.screen() or A.NSScreen.mainScreen()
+        self.positionPanel(display.visibleFrame(), frame.origin.x, A.NSMaxY(frame), height)
         self.surface.listen(self.voice if listening else None)
 
     def clear_(self, sender):
@@ -214,10 +241,14 @@ class MaxMenu(A.NSObject):
     def busy(self, active, status):
         self.status.setStringValue_("" if status == "Ready" else status)
         self.layoutPanel(listening=status == "Listening…")
-        self.mic.setToolTip_("Cancel" if self.voice else "Speak to Max")
-        for control in (self.field, self.sendButton, self.clearButton):
-            control.setEnabled_(not active)
-        self.mic.setEnabled_(not active or self.voice is not None)
+        working = self.pending is not None
+        self.stopButton.setHidden_(not working)
+        self.sendButton.setHidden_(working)
+        self.sendButton.setEnabled_(not active)
+        self.clearButton.setEnabled_(not active)
+        self.field.setEnabled_(self.voice is None)
+        self.mic.setToolTip_("Cancel recording" if self.voice else
+                             "Say stop to cancel this task" if working else "Speak to Max")
         self.mic.setImage_(symbol("stop.fill", "Cancel recording") if self.voice
                            else symbol("mic.fill", "Speak to Max"))
         if not active:
@@ -226,8 +257,6 @@ class MaxMenu(A.NSObject):
     def listen_(self, sender):
         if self.voice:
             self.stopVoice()
-            return
-        if self.pending:
             return
         from _max_app_host import microphone_status, request_microphone
 
@@ -262,7 +291,7 @@ class MaxMenu(A.NSObject):
         if self.voice:
             voice, self.voice = self.voice, None
             self.loop.call_soon_threadsafe(self.loop.run_in_executor, None, voice.stop)
-            self.busy(False, "Ready")
+            self.busy(bool(self.pending), "Working…" if self.pending else "Ready")
 
     @objc.python_method
     def voiceEvent(self, voice, kind, value):
@@ -272,11 +301,21 @@ class MaxMenu(A.NSObject):
             self.busy(True, value)
             return
         self.voice = None
+        if self.pending:
+            if kind == "text" and is_stop_request(value):
+                self.stopTask_(None)
+            else:
+                self.busy(True, "Working · Say “stop” to cancel")
+            return
         if kind == "error":
             self.output.setString_(value)
             self.busy(False, "Voice unavailable")
         else:
             draft = self.field.stringValue().strip()
+            if private_login.is_private(value) or private_login.is_private(draft):
+                self.field.setStringValue_("")
+                self.submitMessage((draft + " " + value).strip(), spoken=True)
+                return
             self.field.setStringValue_((draft + " " + value).strip())
             if draft:
                 self.busy(False, "Review and send")
@@ -285,45 +324,85 @@ class MaxMenu(A.NSObject):
 
     def send_(self, sender):
         message = self.field.stringValue().strip()
-        if not message or self.pending or self.voice:
+        if not message or self.voice:
+            return
+        if self.pending:
+            if is_stop_request(message):
+                self.field.setStringValue_("")
+                self.stopTask_(None)
+            else:
+                self.status.setStringValue_("Stop the current task first")
             return
         self.field.setStringValue_("")
-        self.question = message
-        self.output.setString_(message)
+        self.submitMessage(message)
+
+    @objc.python_method
+    def submitMessage(self, message, spoken=False):
+        self.question = "Private login" if private_login.is_private(message) else message
+        self.output.setString_(self.question)
+        self.cancelEvent = threading.Event()
+        self.pending = asyncio.run_coroutine_threadsafe(
+            self.ask(message, spoken, self.cancelEvent, self.history.copy()), self.loop)
         self.busy(True, "Thinking…")
-        self.pending = asyncio.run_coroutine_threadsafe(self.ask(message), self.loop)
+
+    def stopTask_(self, sender):
+        if self.pending is None:
+            return
+        self.cancelEvent.set()
+        self.pending.cancel()
+        self.pending = self.cancelEvent = None
+        self.stopVoice()
+        self.busy(False, "Stopped")
 
     @objc.python_method
-    async def ask(self, message):
+    async def ask(self, message, spoken, cancel, history):
+        def emit(kind, value):
+            if not cancel.is_set():
+                callAfter(self.update, cancel, kind, value, history)
+
+        token = stop_signal.set(cancel)
         try:
+            if cancel.is_set():
+                return
+            if private_login.is_private(message):
+                reply = await private_login.remember(message, spoken=spoken)
+                emit("done", reply)
+                return
             from ai.router.graph import voice_graph
-            await stream_reply(voice_graph, message, self.history,
-                               lambda kind, value: callAfter(self.update, kind, value))
+            await stream_reply(voice_graph, message, history, emit)
         except Exception:
-            callAfter(self.update, "error", "Request failed. Check your connection and API settings.")
+            emit("error", "Request failed. Check your connection and API settings.")
+        finally:
+            stop_signal.reset(token)
 
     @objc.python_method
-    def update(self, kind, value):
+    def update(self, cancel, kind, value, history):
+        if cancel is not self.cancelEvent:
+            return
         if kind == "status":
-            self.status.setStringValue_(value)
+            if not self.voice:
+                self.status.setStringValue_(value)
             return
         self.output.setString_(self.question + "\n\n" + value)
         self.output.scrollRangeToVisible_((self.output.textStorage().length(), 0))
         if kind in ("done", "error"):
-            self.pending = None
+            if kind == "done":
+                self.history = history
+            self.pending = self.cancelEvent = None
+            self.stopVoice()
             self.busy(False, "Ready" if kind == "done" else "Request failed")
 
     def quit_(self, sender):
+        self.stopTask_(None)
         self.stopVoice()
-        if self.pending:
-            self.pending.cancel()
         asyncio.run_coroutine_threadsafe(self.shutdown(), self.loop)
 
     @objc.python_method
     async def shutdown(self):
         try:
             from ai.agents.browser_agent import close_browser_agent
-            await close_browser_agent()
+            from ai.agents import login
+            await asyncio.gather(close_browser_agent(), login.shutdown(), return_exceptions=True)
         finally:
             callAfter(A.NSApp.terminate_, None)
 

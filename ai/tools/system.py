@@ -1,4 +1,6 @@
 import subprocess
+import sys
+from ai.cancellation import run_process
 from langchain.tools import tool 
 
 
@@ -13,14 +15,14 @@ APP_ALIAS= {
 def set_volume(level: int):
     """Set system volume 0-100"""
     level = max(0, min(100, level))
-    subprocess.run(
+    run_process(
         ['osascript', '-e', f'set volume output volume {level}'],
         check=True
     )
 
 def get_volume():
     """Get current volume"""
-    result = subprocess.run(
+    result = run_process(
         ["osascript", "-e", "output volume of (get volume settings)"],
         capture_output=True,
         text=True,
@@ -30,14 +32,14 @@ def get_volume():
 
 def mute():
     """Mute system volume"""
-    subprocess.run(
+    run_process(
         ["osascript", "-e", "set volume output muted true"],
         check=True
     )   
 
 def unmute():
     """Unmute system volume"""
-    subprocess.run(
+    run_process(
         ["osascript", "-e", "set volume output muted false"],
         check=True
     )
@@ -77,7 +79,7 @@ def system_brightness(action :str , level  : int =30):
         normalized_action = action.lower().strip()
         if normalized_action=="set":
             level = max(0 , min(100 , level))
-            subprocess.run(
+            run_process(
                 ['brightness', str(level/100)] , 
                 check = True , 
                 capture_output=True,  
@@ -86,7 +88,7 @@ def system_brightness(action :str , level  : int =30):
             )
             return f"Brightness set to {level}"
         elif normalized_action =='get':
-            result = subprocess.run(
+            result = run_process(
             ["brightness", "-l"],
             capture_output=True,
             text=True,
@@ -153,7 +155,8 @@ on findClaudeComposer(targetProcess)
             end try
             if (count of windows of targetProcess) > 0 then
                 set visibleWindow to front window of targetProcess
-                repeat with candidate in (entire contents of visibleWindow)
+                set windowElements to entire contents of visibleWindow
+                repeat with candidate in windowElements
                     if my isClaudeComposer(contents of candidate) then return contents of candidate
                 end repeat
             end if
@@ -251,12 +254,29 @@ end run
 '''
 
 
+def permission_hint(permission: str) -> str:
+    pane = f"System Settings → Privacy & Security → {permission}"
+    if "_max_app_host" in sys.modules:
+        from Foundation import NSBundle
+
+        path = NSBundle.mainBundle().bundlePath()
+        if permission == "Accessibility":
+            return (
+                f"In {pane}, enable Max ({path}). If Max is already enabled, "
+                "remove that entry and add this copy of Max again."
+            )
+        return f"In {pane}, allow Max to control System Events."
+    if permission == "Accessibility":
+        return f"In {pane}, enable the app that launches Max, such as Terminal or Visual Studio Code."
+    return f"In {pane}, allow the app that launches Max to control System Events."
+
+
 def _type_in_app(app_name: str, text: str, submit: bool) -> str:
     app = APP_ALIASES.get(app_name.strip().lower(), app_name.strip())
     if not app or not text.strip():
         return "Application name and text are required."
     try:
-        subprocess.run(
+        run_process(
             ["osascript", "-", app, text, str(submit).lower()],
             input=_TYPE_IN_APP_SCRIPT,
             check=True, capture_output=True, text=True, timeout=20,
@@ -266,16 +286,10 @@ def _type_in_app(app_name: str, text: str, submit: bool) -> str:
     except subprocess.CalledProcessError as exc:
         details = (exc.stderr or str(exc)).strip()
         result = f"Could not complete typing in {app}: {details}"
-        if "(-25211)" in details or "assistive access" in details:
-            return (
-                f"{result} In System Settings → Privacy & Security → Accessibility, "
-                "enable the app that launches Max, such as Terminal or Visual Studio Code."
-            )
+        if "(-25211)" in details or "assistive access" in details.lower():
+            return f"{result} {permission_hint('Accessibility')}"
         if "(-1743)" in details or "Not authorized" in details:
-            return (
-                f"{result} In System Settings → Privacy & Security → Automation, "
-                "allow the app that launches Max to control System Events."
-            )
+            return f"{result} {permission_hint('Automation')}"
         if submit:
             return f"{result} Check the app before retrying submission."
         return result
@@ -317,7 +331,7 @@ def open_app(app_name: str) -> str:
         name = app_name.strip().lower()
         app = APP_ALIASES.get(name, app_name.strip())
 
-        subprocess.run(
+        run_process(
             ["open", "-a", app],
             check=True,
             capture_output=True,
@@ -339,7 +353,7 @@ def close_app(app_name: str) -> str:
         name = app_name.strip().lower()
         app = APP_ALIASES.get(name, app_name.strip())
 
-        subprocess.run(
+        run_process(
             ["killall", app],
             check=True,
             capture_output=True,

@@ -4,10 +4,32 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ai.agents.apple_agent import apple_agent
-from ai.tools.music import apple_music
+from ai.tools.music import apple_music, music_search_query
+from ai.router import graph, router
 
 
 class AppleAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_music_search_opens_encoded_catalog_query_directly(self):
+        with (
+            patch.object(router, "router_llm") as model,
+            patch.object(graph, "apple_agent") as agent,
+            patch("ai.tools.music.subprocess.run") as run,
+        ):
+            await graph.voice_graph.ainvoke({
+                "current_request": "Open Apple Music and search for R&B #1.",
+                "user_input": "Prior search",
+            })
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [
+                "/usr/bin/open", "-b", "com.apple.Music",
+                "music://music.apple.com/search?term=R%26B%20%231",
+            ])
+            agent.assert_not_called()
+            model.ainvoke.assert_not_called()
+        self.assertEqual(music_search_query("Search for Daft Punk in Apple Music"), "Daft Punk")
+        self.assertIsNone(music_search_query("Search Apple Music for jazz and play it"))
+        self.assertIsNone(music_search_query("Search my Apple Music library for jazz"))
+
     async def test_all_discovered_tools_and_music_are_exposed(self):
         tools = [SimpleNamespace(name=name, description=f"{name} operations")
                  for name in ("calendar", "reminders", "maps", "future_apple_tool")]

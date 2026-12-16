@@ -8,13 +8,41 @@ and discards its cookies and sign-ins.
 The Apple agent loads every tool advertised by Apple MCP: Calendar, Reminders,
 Notes, Contacts, Messages, Mail, and Maps. Native Music controls additionally
 support playback, track skipping, library search, playlists, and Music volume.
-Music search is limited to your library. macOS may request permission for each
+“Search Apple Music for Daft Punk” opens catalog results in Music. Requests
+to search your library use local library search. macOS may request permission for each
 app on first use; approve the relevant Automation, Calendar, Reminders, or
 Contacts access in System Settings when prompted.
 
 Examples: “Play music”, “Pause Apple Music”, “Play my Focus playlist”, “What is
 on my calendar tomorrow?”, “Remind me to call the dentist tomorrow at 2 PM”,
 and “Find directions to the nearest coffee shop in Apple Maps”.
+
+## Saved logins on macOS
+
+Use the microphone in Max or `/voice` in the terminal. Give the site and both
+fields in one request, for example “Max, my Instagram username is demo and
+my password is example” or “Max, my username is demo and my password is
+example for Instagram.” To replace an entry, start with “Update my Instagram
+username is … and my password is …”.
+
+Max processes recognized login statements locally before chat display,
+history and model routing. Recognition relies on the transcript matching
+credential keywords. Speech recognition can change case, punctuation and
+spelling. Max removes a final period from spoken commands. For exact entry
+use the hidden prompts in `uv run python -m cli.logins save instagram`.
+Use `uv run python -m cli.logins forget instagram` to remove a login.
+
+Say “Log me into Instagram” to fill a saved login in a separate Chrome
+window. Review the fields and complete sign-in there. Max knows the login
+pages for Instagram, GitHub and Facebook. Other accounts use a one-word
+name. To enable autofill include the exact HTTPS page in the request, as
+in “Remember my work at https://example.com/login username is demo and
+password is example”. Omit the URL to store the account for later setup.
+Autofill requires a matching host and path and both fields on one page.
+
+SQLite stores the account name in clear text and encrypts the username,
+password and login URL in `~/Library/Application Support/Max/logins.sqlite3`.
+The key lives in macOS Keychain under Max Login Memory.
 
 ## Computer control
 
@@ -46,8 +74,10 @@ so it can recognize and reuse that window on later runs. It can open a separate
 window if the same folder is already open outside the Max workspace. macOS may
 also prompt for Automation access to Terminal or Google Chrome.
 
-In **System Settings → Privacy & Security → Accessibility**, enable the app
-you use to launch Max (for example, Terminal). On the first typing request,
+In **System Settings → Privacy & Security → Accessibility**, enable
+`build/Max.app` for the menu bar or your terminal app for `uv run max`.
+If macOS denies access after a rebuild, remove the old Max entry and add
+the current copy. On the first typing request,
 allow that app to control **System Events** when macOS prompts, or enable it
 under **Privacy & Security → Automation** if it is already listed. Max focuses
 Claude's message composer automatically. In other apps, focus the desired
@@ -106,5 +136,9 @@ access for Max when prompted. If you previously declined, enable Max in
 System Settings → Privacy & Security → Microphone. Click stop or hide the panel
 to cancel capture.
 Replies stream into the panel. Hiding it keeps submitted tasks running.
+While Max works, click the red Stop button, type “stop” and press Return,
+or tap the microphone and say “Max, stop.” You can immediately submit a new
+request. In the terminal, type `/stop`. Cancellation ends the current request.
+Actions already sent to other apps or services may still finish.
 The pencil starts a new conversation and the power button quits Max.
 Use `uv run max` for the terminal interface.

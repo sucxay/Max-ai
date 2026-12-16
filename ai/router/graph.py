@@ -4,6 +4,7 @@ from ai.router.state import VoiceState
 from ai.router.router import router_node, route_task
 
 from ai.agents.apple_agent import apple_agent
+from ai.agents import login
 from ai.agents.browser_agent import (
     get_agent, is_open_chrome_request, log_browser_debug,
     navigation_target, open_browser_url, open_chrome, open_web_search, search_target,
@@ -12,12 +13,16 @@ from ai.agents.system_agent import system_agent
 from ai.agents.file_agent import file_agent
 from ai.agents.convo_agent import convo_agent
 from ai.tools.system import send_app_prompt, type_in_app
+from ai.tools.music import apple_music, music_search_query
 
 _BROWSER_THREAD_ID = "nova-browser"
 
 
 
 async def apple_node(state: VoiceState):
+    query = music_search_query(state.get("current_request", state.get("user_input", "")))
+    if query:
+        return {"response": await apple_music.ainvoke({"action": "search_catalog", "query": query})}
     agent = await apple_agent()
     result = await agent.ainvoke({
         "messages": [{"role": "user", "content": state["task"]}]
@@ -26,6 +31,9 @@ async def apple_node(state: VoiceState):
 
 
 async def browser_node(state: VoiceState):
+    site = login.requested_site(state.get("current_request", state.get("user_input", "")))
+    if site:
+        return {"response": await login.autofill(site)}
     # Launch Max's Chrome session only when a browser task is requested.
     agent = await get_agent()
     log_browser_debug("Browser task started")
@@ -61,6 +69,8 @@ async def file_node(state: VoiceState):
 async def system_node(state: VoiceState):
     desktop_input = state.get("desktop_input")
     if desktop_input is not None:
+        if not desktop_input["text"].strip():
+            return {"response": "What would you like me to ask? Include the question in the same request."}
         input_tool = send_app_prompt if desktop_input["submit"] else type_in_app
         return {"response": await input_tool.ainvoke({
             "app_name": desktop_input["app_name"],

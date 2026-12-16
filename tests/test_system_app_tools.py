@@ -36,6 +36,16 @@ class AppToolTests(unittest.TestCase):
         run.assert_called_once()
 
     @patch("ai.tools.system.subprocess.run")
+    def test_menu_accessibility_failure_identifies_running_bundle(self, run):
+        run.side_effect = subprocess.CalledProcessError(1, "osascript", stderr="Denied (-25211)")
+        bundle = SimpleNamespace(bundlePath=lambda: "/project/build/Max.app")
+        foundation = SimpleNamespace(NSBundle=SimpleNamespace(mainBundle=lambda: bundle))
+        with patch.dict("sys.modules", {"_max_app_host": object(), "Foundation": foundation}):
+            result = send_app_prompt.invoke({"app_name": "Claude", "text": "Hello"})
+        self.assertIn("/project/build/Max.app", result)
+        self.assertNotIn("Terminal", result)
+
+    @patch("ai.tools.system.subprocess.run")
     def test_automation_failure_names_system_events(self, run):
         run.side_effect = subprocess.CalledProcessError(
             1, "osascript", stderr="Not authorized to send Apple events. (-1743)"
@@ -59,6 +69,40 @@ class AppToolTests(unittest.TestCase):
 
 
 class DesktopInputRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_spoken_claude_request_bypasses_models_and_history(self):
+        with (
+            patch.object(router, "router_llm") as model,
+            patch.object(graph, "system_agent") as agent,
+            patch("ai.tools.system.subprocess.run") as run,
+        ):
+            await graph.voice_graph.ainvoke({
+                "current_request": 'Max, open Claude and ask it: Explain "hello" in Hindi.',
+                "user_input": "Earlier conversation about a different question",
+            })
+            model.ainvoke.assert_not_called()
+            agent.assert_not_called()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], [
+                "osascript", "-", "Claude", 'Explain "hello" in Hindi.', "true",
+            ])
+
+    async def test_no_submission_for_missing_or_draft_claude_prompt(self):
+        with (
+            patch.object(graph, "send_app_prompt") as send,
+            patch.object(graph, "type_in_app", AsyncMock()) as draft,
+        ):
+            draft.ainvoke.return_value = "Drafted"
+            result = await graph.voice_graph.ainvoke({"user_input": "Open Claude and ask it ---"})
+            self.assertIn("question", result["response"])
+            draft.ainvoke.assert_not_called()
+            await graph.voice_graph.ainvoke({
+                "user_input": "Open Claude and ask it why the sky is blue, but don’t send it."
+            })
+            draft.ainvoke.assert_awaited_once()
+            send.ainvoke.assert_not_called()
+        for message in ("Open Claude", "Open Claude in Chrome and ask it why", "Don't open Claude and ask it why"):
+            self.assertIsNone(router.claude_prompt(message))
+
     async def test_open_and_ask_calls_submission_tool_directly(self):
         text = 'Explain "hello" in two lines.'
         decision = router.RouterDecision(
