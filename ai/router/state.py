@@ -11,6 +11,7 @@ class VoiceState(TypedDict):
     """State shared by the voice assistant graph nodes."""
 
     user_input: str
+    current_request: NotRequired[str]
     agent: str
     task: str
     reason: str

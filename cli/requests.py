@@ -26,7 +26,7 @@ def _text(content):
 
 async def stream_reply(graph, message, history, emit):
     """Forward assistant text only, replacing partial output with the final result."""
-    state = dict(user_input=_with_history(message, history), agent="", task="", reason="", response="")
+    state = dict(current_request=message, user_input=_with_history(message, history), agent="", task="", reason="", response="")
     agent = response = partial = ""
     message_id = None
     async for namespace, mode, data in graph.astream(

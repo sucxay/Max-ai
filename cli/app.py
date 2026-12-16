@@ -235,6 +235,7 @@ class MaxApp(App[None]):
             self._terminal_timer = None
         self._touch()
         initial_state = {
+            "current_request": message,
             "user_input": _with_history(message, self.history),
             "agent": "",
             "task": "",

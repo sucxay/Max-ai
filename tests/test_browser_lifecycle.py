@@ -7,10 +7,34 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ai.agents import browser_agent
-from ai.router import graph
+from ai.router import graph, router
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 
 class BrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_navigation_skips_router_with_history(self):
+        with patch.object(router, "router_llm", AsyncMock()) as model:
+            result = await router.router_node({
+                "user_input": "Prior conversation", "current_request": "Open YouTube",
+            })
+            self.assertEqual(result["agent"], "browser")
+            model.ainvoke.assert_not_awaited()
+        for task in ("Open report.pdf", "Open YouTube and play music"):
+            self.assertIsNone(browser_agent.navigation_target(task, explicit_only=True))
+
+    def test_browser_context_keeps_current_tool_pairs(self):
+        def exchange(ref):
+            return [
+                AIMessage(content="", tool_calls=[dict(id=ref, name="browser_snapshot", args={})]),
+                ToolMessage(content="snapshot " + ref, tool_call_id=ref),
+            ]
+
+        previous = HumanMessage(content="Find the article")
+        answer = AIMessage(content="Found it")
+        current = [HumanMessage(content="Read it"), *exchange("new")]
+        messages = [previous, *exchange("old"), answer, *current]
+        self.assertEqual(browser_agent.browser_context(messages), [previous, answer, *current])
+
     async def test_open_instagram_finishes_without_model_loop(self):
         agent = SimpleNamespace(ainvoke=AsyncMock())
         session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(

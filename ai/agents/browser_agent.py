@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
 import asyncio
 from datetime import datetime
+from time import perf_counter
+import re
 from pathlib import Path
 from urllib.parse import urlencode
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_model_call
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import TextContent
@@ -16,7 +19,7 @@ _DEBUG_LOG = Path("/tmp/max-browser-lifecycle.log")
 
 
 def log_browser_debug(message: str) -> None:
-    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
     with _DEBUG_LOG.open("a", encoding="utf-8") as log_file:
         log_file.write(f"{timestamp} {message}\n")
 
@@ -26,10 +29,15 @@ instructions with the Playwright browser tools.
 
 - Use the snapshot included in browser_navigate results to read the page and get
   element refs. Call browser_snapshot if you need a newer or fuller snapshot.
-- When the snapshot already contains the information requested, answer directly.
-- For a web search, navigate to a search engine, enter the query, submit it, and
-  inspect the results. Do not stop after opening the search engine.
-- Click an input before typing into it.
+- Read the changed text in each action result, including browser_click. If it
+  answers the question, respond immediately without another tool call.
+- If the page is still loading, wait for the expected content before acting.
+- For general web searches navigate directly to the URL-encoded Google search
+  results URL and inspect the results. Respect any requested search engine.
+- Pass the exact current snapshot ref (e.g. e12) as target. Use browser_type
+  directly on inputs, with submit=true only when submission is requested.
+- If a ref fails, use browser_find or a fresh snapshot. Never repeat a failed
+  target unchanged. If still blocked, explain the blocker and stop.
 - Use the current tab in Max's separate Chrome session.
   Do not open additional tabs unless the task requires them.
 - Dismiss popups like "Not Now" or "Save login info" first.
@@ -46,8 +54,6 @@ instructions with the Playwright browser tools.
 """
 
 
-import re
-
 MAX_CHARS = 4000
 
 
@@ -56,13 +62,17 @@ def shrink(text: str) -> str:
         head, _, body = text.partition("### Snapshot")
         body = re.sub(r"\s*\[box=[^\]]*\]", "", body)
         text = head + "### Snapshot" + body
-    return text[:MAX_CHARS]
+    if len(text) > MAX_CHARS:
+        return text[:MAX_CHARS] + "\n[Truncated. Use browser_find for missing elements.]"
+    return text
 
 
 async def strip_images_interceptor(request, handler):
     log_browser_debug(f"Calling browser tool: {request.name}")
+    started = perf_counter()
     result = await handler(request)
-    log_browser_debug(f"Browser tool returned: {request.name} (error={result.isError})")
+    elapsed = perf_counter() - started
+    log_browser_debug(f"Browser tool returned: {request.name} error={result.isError} {elapsed:.3f}s")
     if hasattr(result, "content") and isinstance(result.content, list):
         cleaned = []
         for item in result.content:
@@ -76,6 +86,31 @@ async def strip_images_interceptor(request, handler):
         result.content = cleaned or [TextContent(type="text", text="Action completed.")]
     return result
 
+def browser_context(messages):
+    """Keep recent dialogue and current tool pairs, dropping stale page data."""
+    turns = [i for i, message in enumerate(messages) if message.type == "human"]
+    if not turns:
+        return messages
+    current = turns[-1]
+    start = turns[-4] if len(turns) >= 4 else turns[0]
+    history = [
+        message for message in messages[start:current]
+        if message.type == "human" or (message.type == "ai" and not message.tool_calls)
+    ]
+    return history + messages[current:]
+
+
+@wrap_model_call
+async def browser_model_call(request, handler):
+    messages = browser_context(request.messages)
+    started = perf_counter()
+    try:
+        return await handler(request.override(messages=messages))
+    finally:
+        elapsed = perf_counter() - started
+        log_browser_debug(f"Browser model: {len(messages)} messages {elapsed:.3f}s")
+
+
 _agent = None
 _browser_close_tool = None
 _lock = asyncio.Lock()
@@ -87,6 +122,7 @@ _stop_session = None
 async def _run_browser_session(ready, stop):
     """Keep the MCP context open and close it from the task that entered it."""
     try:
+        started = perf_counter()
         async with client.session("playwright") as session:
             tools = await load_mcp_tools(session, tool_interceptors=[strip_images_interceptor])
             # The browser model resends these schemas on every turn. Keep the
@@ -96,18 +132,19 @@ async def _run_browser_session(ready, stop):
                 if isinstance(schema, dict):
                     schema.pop("$schema", None)
                     for name, argument in schema.get("properties", {}).items():
-                        if name not in {"ref", "key", "function", "code"} and argument.get("type") in {
+                        if name not in {"target", "ref", "key", "function", "code"} and argument.get("type") in {
                             "string", "boolean", "integer", "number",
                         }:
                             argument.pop("description", None)
             agent = create_agent(
                 model=get_llm(browser=True),
                 tools=tools,
+                middleware=[browser_model_call],
                 checkpointer=InMemorySaver(),
                 system_prompt=SYSTEM_PROMPT,
             )
             close_tool = next((tool for tool in tools if tool.name == "browser_close"), None)
-            log_browser_debug("MCP session OPENED")
+            log_browser_debug(f"MCP session OPENED in {perf_counter() - started:.3f}s")
             ready.set_result((session, agent, close_tool))
             await stop.wait()
     except Exception as exc:
@@ -157,7 +194,7 @@ def is_open_chrome_request(task: str) -> bool:
     ))
 
 
-def navigation_target(task: str):
+def navigation_target(task: str, *, explicit_only: bool = False):
     """Recognize navigation-only requests; leave interactive tasks to the agent."""
     match = re.fullmatch(
         r"\s*(?:please\s+)?(?:open (?:google )?chrome and\s+)?"
@@ -178,6 +215,8 @@ def navigation_target(task: str):
     }
     if target.lower() in sites:
         return sites[target.lower()]
+    if explicit_only and not target.startswith(("http://", "https://", "www.")):
+        return None
     if re.fullmatch(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?:[/:?#][^\s]*)?", target):
         return target if target.startswith(("http://", "https://")) else f"https://{target}"
     return None
@@ -218,13 +257,14 @@ async def open_browser_url(url: str):
 
 
 async def _navigate(url: str) -> str:
+    started = perf_counter()
     result = await _session.call_tool("browser_navigate", {"url": url})
     details = "\n".join(
         item.text for item in result.content if getattr(item, "type", None) == "text"
     )
     if result.isError:
         raise RuntimeError(f"Could not open {url}: {details}")
-    log_browser_debug("Browser navigation completed")
+    log_browser_debug(f"Browser navigation completed in {perf_counter() - started:.3f}s")
     return details
 
 

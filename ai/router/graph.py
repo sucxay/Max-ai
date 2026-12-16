@@ -47,15 +47,6 @@ async def browser_node(state: VoiceState):
         },
     )
     log_browser_debug("Browser task returned")
-    for message in result.get("messages", []):
-        for tool_call in getattr(message, "tool_calls", []) or []:
-            if isinstance(tool_call, dict):
-                name = tool_call.get("name")
-            else:
-                name = getattr(tool_call, "name", None)
-            if name:
-                print(f">>> Tool call: {name}", flush=True)
-                log_browser_debug(f"Tool call: {name}")
     return {"response": result["messages"][-1].content}
 
 

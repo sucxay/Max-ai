@@ -20,7 +20,8 @@ def get_llm(*, browser: bool = False):
             model=model,
             api_key=os.getenv("GROQ_API_KEY"),
             temperature=0,
-            max_retries=1 if browser and model == "openai/gpt-oss-20b" else 0,
+            # Fall through immediately on rate limits instead of sleeping for Retry-After.
+            max_retries=0,
             **groq_options,
         )
 
