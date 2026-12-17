@@ -67,7 +67,12 @@ def open_file(path: str, reveal_in_finder: bool = False) -> str:
 
 
 async def file_agent():
-    tools = await get_tools()
+    read_tools = {
+        "list_allowed_directories", "list_directory", "list_directory_with_sizes",
+        "directory_tree", "search_files", "get_file_info", "read_file",
+        "read_text_file", "read_multiple_files", "read_media_file",
+    }
+    tools = [candidate for candidate in await get_tools() if candidate.name in read_tools]
     agent = create_agent(
         model = get_llm(),
         tools = tools + [open_file],

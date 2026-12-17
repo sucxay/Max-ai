@@ -15,6 +15,7 @@ from textual.events import Resize
 from textual.widgets import Input, Static
 
 from ai.router.graph import voice_graph
+from ai.tools.command_confirmation import CommandSession, command_session
 from ai.cancellation import check_cancelled, stop_signal
 from cli.requests import _with_history, is_stop_request
 from cli import private_login
@@ -39,6 +40,7 @@ class MaxApp(App[None]):
 
     def __init__(self) -> None:
         super().__init__()
+        self.command_approvals = CommandSession()
         self.history: list[dict[str, str]] = []
         self.last_activity = time.monotonic()
         self.request_running = False
@@ -192,6 +194,7 @@ class MaxApp(App[None]):
         self.request_running = True
 
     def _stop_request(self) -> None:
+        self.command_approvals.pending = None
         if not self.request_running:
             self.query_one(ChatView).add_status("No task running.", "dim")
             return
@@ -243,6 +246,7 @@ class MaxApp(App[None]):
                     chat.add_status(f"You: {turn['user']}")
                     chat.write(Markdown(turn["response"] or "No response."))
         elif command == "/reset":
+            self.command_approvals.pending = None
             self.history.clear()
             chat.clear()
             chat.add_status("Conversation history cleared.", "cyan")
@@ -261,6 +265,7 @@ class MaxApp(App[None]):
             self._terminal_timer = None
         self._touch()
         if private_login.is_private(message):
+            self.command_approvals.pending = None
             try:
                 reply = await private_login.remember(message, spoken=spoken)
                 check_cancelled()
@@ -282,6 +287,7 @@ class MaxApp(App[None]):
         }
         response = ""
         selected_agent = ""
+        approval_token = command_session.set(self.command_approvals)
         try:
             async for updates in voice_graph.astream(initial_state, stream_mode="updates"):
                 check_cancelled()
@@ -308,12 +314,14 @@ class MaxApp(App[None]):
             self._set_status("SUCCESS")
             self._return_to_idle_after_animation(MascotState.SUCCESS)
         except Exception as exc:
+            self.command_approvals.pending = None
             check_cancelled()
             chat.add_status(f"Request failed: {exc}", "bold red")
             self._mascot().set_state(MascotState.ERROR)
             self._set_status("ERROR")
             self._return_to_idle_after_animation(MascotState.ERROR)
         finally:
+            command_session.reset(approval_token)
             if self._cancel_event is stop_signal.get():
                 self.request_running = False
                 input_box.focus()

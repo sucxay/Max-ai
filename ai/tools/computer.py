@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import stat
 from typing import Literal
 
 from ai.cancellation import run_process, check_cancelled
 from langchain.tools import tool
 
+from ai.tools.command_confirmation import PendingCommand, request_confirmation
 from ai.tools.system import APP_ALIASES, permission_hint
 
 ROOTS = [Path.home() / name for name in ("Desktop", "Documents", "Downloads")]
@@ -31,7 +33,7 @@ def _run(argv: list[str], *, cwd=None, script=None, timeout=20) -> str:
         )
         return result.stdout.rstrip()[:8000] or "Command completed successfully."
     except subprocess.CalledProcessError as exc:
-        return f"Action failed: {(exc.stderr or str(exc)).strip()[:2000]}"
+        return f"Action failed: {(exc.stderr or exc.stdout or str(exc)).strip()[:2000]}"
     except subprocess.TimeoutExpired:
         return "Action timed out. Check its state before retrying."
     except OSError as exc:
@@ -83,13 +85,7 @@ def find_local_items(name: str, kind: Literal["any", "file", "directory"] = "any
     )
 
 
-@tool
-def organize_local_file(source: str, destination: str) -> str:
-    """Move/rename one regular file within Desktop/Documents/Downloads, without overwriting.
-
-    Destination is the full new filename, not just a folder. Creates its parent folders.
-    No directory moves, symlink moves, hidden-file moves, deletion or overwriting.
-    """
+def _move_file(source: str, destination: str) -> str:
     try:
         src, dst = _local_path(source), _local_path(destination)
         if Path(source).expanduser().is_symlink() or not src.is_file():
@@ -131,38 +127,177 @@ def open_project(path: str, app_name: str = "vscode") -> str:
         return str(exc)
 
 
-@tool
-def run_approved_command(argv: list[str], working_directory: str) -> str:
-    """Run an exact approved command as argv (no shell) in a local project folder.
+_READ_ONLY_COMMANDS = (["pwd"], ["git", "status", "--short"], ["git", "diff", "--stat"])
+_FILE_COMMANDS = {"rm": 1, "rmdir": 1, "mv": 2}
 
-    Built-in approvals: pwd, git status --short, git diff --stat. Other commands must
-    match an exact argv AND cwd entry in ~/.config/max/approved_commands.json.
-    Never invent approval or retry a rejected command via a different tool.
+
+def _file_path(cwd: Path, path: str) -> Path:
+    candidate = cwd / Path(path).expanduser()
+    target = _local_path(str(candidate))
+    if candidate.is_symlink() or target != Path(os.path.abspath(candidate)):
+        raise ValueError("File changes through symlinks are unavailable.")
+    if any(part.startswith(".") for part in target.parts):
+        raise ValueError("Hidden files and folders cannot be changed by this tool.")
+    if any(target == root.resolve() for root in ROOTS):
+        raise ValueError("An allowed root folder cannot be moved or deleted.")
+    return target
+
+
+def _create_item(path: Path, kind: Literal["file", "directory"], parents=False, contents="") -> str:
+    target = _file_path(path.parent, path.name)
+    check_cancelled()
+    try:
+        if kind == "directory":
+            target.mkdir(parents=parents)
+        else:
+            data = contents.encode("utf-8")
+            with target.open("xb") as new_file:
+                new_file.write(data)
+    except FileExistsError:
+        return f"{target} already exists."
+    return f"Created {'folder' if kind == 'directory' else 'file'} {target}."
+
+
+@tool
+def create_local_item(
+    path: str, kind: Literal["file", "directory"], parents: bool = False, contents: str = "",
+) -> str:
+    """Create a new file or folder by absolute path under Desktop, Documents, or Downloads.
+
+    This needs no confirmation and never overwrites an existing item. Files are
+    empty by default. Supply UTF-8 contents only when the user requests them.
+    Set parents only when creating a folder and the user asks for parent folders.
     """
+    try:
+        target = Path(path).expanduser()
+        if not target.is_absolute():
+            return "Provide an absolute path."
+        return _create_item(target, kind, parents, contents)
+    except (OSError, ValueError) as exc:
+        return f"Could not create item: {exc}"
+
+
+def _create_command(command: str, operands: list[str], cwd: Path) -> str:
+    parents = command == "mkdir" and operands[:1] == ["-p"]
+    if parents:
+        operands = operands[1:]
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    if len(operands) != 1 or not operands[0] or operands[0].startswith("-"):
+        raise ValueError("Use touch FILE or mkdir [-p] DIRECTORY with one exact path.")
+    return _create_item(
+        cwd / Path(operands[0]).expanduser(), "directory" if command == "mkdir" else "file", parents,
+    )
+
+
+def _file_command(argv: list[str], cwd: Path, *, confirmed: PendingCommand | None) -> str:
+    command, *operands = argv
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    if len(operands) != _FILE_COMMANDS[command] or any(
+        not path or path.startswith("-") for path in operands
+    ):
+        raise ValueError("Use rm FILE, rmdir EMPTY_FOLDER, or mv SOURCE DESTINATION with exact paths.")
+    targets = [_file_path(cwd, path) for path in operands]
+    source = targets[0]
+    info = source.lstat()
+    mode = info.st_mode
+    if command == "rmdir":
+        if not stat.S_ISDIR(mode) or any(source.iterdir()):
+            raise ValueError("rmdir requires an empty folder.")
+    elif not stat.S_ISREG(mode):
+        raise ValueError("This action requires a regular file.")
+    if command == "mv" and (targets[1].exists() or targets[1].is_symlink()):
+        return "Destination already exists; nothing was moved."
+    identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
+    if not confirmed:
+        return request_confirmation(
+            [command, "--", *map(str, targets)], str(cwd), source_identity=identity,
+        )
+    if identity != confirmed.source_identity:
+        return "The source changed after approval was requested. Request the command again."
+    check_cancelled()
+    if command == "mv":
+        return _move_file(str(source), str(targets[1]))
+    if command == "rmdir":
+        source.rmdir()
+    else:
+        source.unlink()
+    return f"Deleted {source}."
+
+
+def _execute_command(
+    argv: list[str], working_directory: str, *, confirmed: PendingCommand | None = None,
+) -> str:
     try:
         cwd = _local_path(working_directory)
         if not cwd.is_dir():
             return "Working directory must exist."
-        if not argv or any(not isinstance(arg, str) or "\0" in arg for arg in argv):
+        if not argv or not argv[0] or any(not isinstance(arg, str) or "\0" in arg for arg in argv):
             return "Provide a nonempty argv list with valid strings."
-        approved = argv in (["pwd"], ["git", "status", "--short"], ["git", "diff", "--stat"])
-        if not approved and COMMAND_APPROVALS.exists():
-            entries = json.loads(COMMAND_APPROVALS.read_text())
+        command = Path(argv[0]).name
+        if argv[0] in {"touch", "mkdir", "/usr/bin/touch", "/bin/mkdir"}:
+            return _create_command(command, argv[1:], cwd)
+        if command in _FILE_COMMANDS:
+            return _file_command([command, *argv[1:]], cwd, confirmed=confirmed)
+        if argv not in _READ_ONLY_COMMANDS:
+            entries = json.loads(COMMAND_APPROVALS.read_text()) if COMMAND_APPROVALS.exists() else []
             if not isinstance(entries, list):
                 raise ValueError("Approved commands config must be a JSON list.")
-            approved = any(
+            if not any(
                 isinstance(entry, dict) and entry.get("argv") == argv
                 and Path(entry.get("cwd", "")).expanduser().resolve() == cwd
                 for entry in entries
-            )
-        if not approved:
-            return (
-                "Command not approved. Add its exact argv and project cwd to "
-                "~/.config/max/approved_commands.json, then retry. No command was executed."
-            )
+            ):
+                return (
+                    "Command not approved. Add its exact argv and project cwd to "
+                    "~/.config/max/approved_commands.json, then retry. No command was executed."
+                )
+            if not confirmed:
+                return request_confirmation(argv, str(cwd))
+        if argv in _READ_ONLY_COMMANDS and argv[0] == "git":
+            # A project can configure an executable filesystem monitor or diff driver.
+            argv = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", *argv[1:]]
+            if argv[-1] == "--stat":
+                argv.extend(["--no-ext-diff", "--no-textconv"])
+        if argv == ["pwd"]:
+            argv = ["/bin/pwd"]
+        check_cancelled()
         return _run(argv, cwd=str(cwd), timeout=60)
     except (OSError, ValueError, TypeError) as exc:
         return f"Could not run command: {exc}"
+
+
+def execute_confirmed_command(command: PendingCommand) -> str:
+    """Called only after the router consumes a matching user reply."""
+    return _execute_command(list(command.argv), command.cwd, confirmed=command)
+
+
+@tool
+def run_approved_command(argv: list[str], working_directory: str) -> str:
+    """Run exact argv without a shell in Desktop, Documents, or Downloads.
+
+    pwd, git status --short, and git diff --stat are preapproved.
+    mkdir [-p] DIRECTORY and touch FILE create one new item without confirmation.
+    Existing files are left intact, including their timestamps.
+    rm FILE, rmdir EMPTY_FOLDER, and mv SOURCE DESTINATION always ask for user
+    confirmation. No recursive deletion, overwrites, or shell expansion.
+    Other commands require exact argv and cwd in ~/.config/max/approved_commands.json
+    plus one-time confirmation. Never retry a blocked command through a different tool.
+    """
+    return _execute_command(argv, working_directory)
+
+
+@tool
+def organize_local_file(source: str, destination: str) -> str:
+    """Request a move or rename of a regular file after explicit user confirmation.
+
+    Use full paths within Desktop, Documents, or Downloads. Destination is the
+    full new filename. Existing destinations cannot be overwritten.
+    """
+    if not all(Path(path).expanduser().is_absolute() for path in (source, destination)):
+        return "Provide absolute source and destination paths."
+    return _execute_command(["mv", "--", source, destination], str(Path(source).expanduser().parent))
 
 
 _WINDOW_SCRIPT = '''

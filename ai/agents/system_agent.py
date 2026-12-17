@@ -4,9 +4,10 @@ from langchain.agents import create_agent
 from ai.tools.system import system_volume, system_brightness, open_app, type_in_app, send_app_prompt
 from ai.llm.llm import get_llm 
 from ai.tools.computer import (
-    find_local_items, organize_local_file, open_project, run_approved_command,
+    create_local_item, find_local_items, organize_local_file, open_project, run_approved_command,
     manage_app_window, open_system_settings,
 )
+from ai.tools.project_terminal import check_project_errors, open_project_in_codex
 from ai.tools.workspace import setup_workspace
 
 
@@ -16,8 +17,9 @@ def system_agent():
     agent = create_agent(
         model = get_llm(), 
         tools = [system_volume, system_brightness, open_app, type_in_app, send_app_prompt,
-                 find_local_items, organize_local_file, open_project, run_approved_command,
-                 manage_app_window, open_system_settings, setup_workspace],
+                 create_local_item, find_local_items, organize_local_file, open_project, run_approved_command,
+                 manage_app_window, open_system_settings, setup_workspace,
+                 check_project_errors, open_project_in_codex],
         system_prompt="""
         You are Max, a macOS system assistant.
 
@@ -50,8 +52,15 @@ def system_agent():
           the user selected. Use git_status only if requested, and report any steps
           that the tool could not complete. If the tool returns multiple folders,
           ask the user which one to use.
-        - Use organize_local_file for requested file moves/renames. Destination
-          must include the filename. Never overwrite or remove an existing file.
+        - Use open_project_in_codex for Codex in Terminal. Set check_errors when asked
+          to check the same project. For a standalone project error check use check_project_errors.
+        - Use create_local_item to create a new file or folder without confirmation.
+          Resolve its location first when unclear. Contents go into new files only.
+        - Use run_approved_command for terminal commands. For file deletion use rm
+          with one exact file or rmdir with one empty folder. For regular file
+          moves use organize_local_file with full paths and a destination filename.
+        - When approval is required, stop and give the approval prompt verbatim.
+          Never interpret earlier messages as approval or send commands through app typing.
         - Use manage_app_window to move or tile a window to the left or right
           half of the primary display, or to resize it. Omit app_name for the
           active window. Pass only the dimensions and coordinates requested.

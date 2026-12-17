@@ -2,10 +2,15 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from ai.router import graph, router
 from ai.tools import computer
+from ai.tools.command_confirmation import CommandSession, command_session
+from ai.tools.system import send_app_prompt
+from cli.requests import stream_reply
 
 
 class ComputerToolTests(unittest.TestCase):
@@ -17,9 +22,16 @@ class ComputerToolTests(unittest.TestCase):
         self.roots.start()
         self.addCleanup(self.roots.stop)
         self.approvals = self.root / "approvals.json"
+        self.session = CommandSession()
+        token = command_session.set(self.session)
+        self.addCleanup(command_session.reset, token)
         config = patch.object(computer, "COMMAND_APPROVALS", self.approvals)
         config.start()
         self.addCleanup(config.stop)
+
+    def confirm(self):
+        command = self.session.take(f"confirm command {self.session.pending.code}")
+        return computer.execute_confirmed_command(command)
 
     def test_find_project_skips_dependencies_and_symlinks(self):
         project = self.root / "Projects" / "SPEC2RTL"
@@ -43,7 +55,10 @@ class ComputerToolTests(unittest.TestCase):
         source.write_bytes(b"report\x00data")
         destination = self.root / "organized" / "report.txt"
         result = computer.organize_local_file.invoke({"source": str(source), "destination": str(destination)})
-        self.assertIn("Moved", result)
+        self.assertIn("Approval required", result)
+        self.assertTrue(source.exists())
+        self.assertFalse(destination.exists())
+        self.assertIn("Moved", self.confirm())
         self.assertFalse(source.exists())
         self.assertEqual(destination.read_bytes(), b"report\x00data")
         source.write_text("another")
@@ -66,7 +81,9 @@ class ComputerToolTests(unittest.TestCase):
         result = computer.run_approved_command.invoke({
             "argv": ["npm", "run", "dev"], "working_directory": str(self.root),
         })
-        self.assertEqual(result, "started")
+        self.assertIn("Approval required", result)
+        run.assert_not_called()
+        self.assertEqual(self.confirm(), "started")
         self.assertEqual(run.call_args.kwargs["cwd"], str(self.root))
         self.assertNotIn("shell", run.call_args.kwargs)
         run.reset_mock()
@@ -136,4 +153,151 @@ class ComputerToolTests(unittest.TestCase):
         names = {tool.name for tool in create.call_args.kwargs["tools"]}
         self.assertTrue({"find_local_items", "organize_local_file", "open_project",
                          "run_approved_command", "manage_app_window", "open_system_settings",
-                         "setup_workspace"} <= names)
+                         "setup_workspace", "create_local_item"} <= names)
+
+
+class TerminalWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temp).resolve()
+        self.enterContext(patch.object(computer, "ROOTS", [self.root]))
+        self.config = self.root / "approvals.json"
+        self.enterContext(patch.object(computer, "COMMAND_APPROVALS", self.config))
+        self.session = CommandSession()
+        token = command_session.set(self.session)
+        self.addCleanup(command_session.reset, token)
+        self.history = []
+        self.router = self.enterContext(patch.object(router, "router_llm"))
+        self.router.ainvoke = AsyncMock(return_value=router.RouterDecision(
+            agent="system", reason="Local action", task="Run the requested command",
+        ))
+        self.agent = self.enterContext(patch.object(graph, "system_agent"))
+        self.agent.return_value.ainvoke = AsyncMock()
+
+    async def reply(self, message):
+        events = []
+        await stream_reply(graph.voice_graph, message, self.history, lambda *event: events.append(event))
+        self.assertEqual(events[-1][0], "done")
+        return events[-1][1]
+
+    def specialist_command(self, argv):
+        async def run_tool(_):
+            await computer.run_approved_command.ainvoke({"argv": argv, "working_directory": str(self.root)})
+            return {"messages": [SimpleNamespace(content="Model reply")]}
+
+        self.agent.return_value.ainvoke.side_effect = run_tool
+
+    async def test_creation_skips_confirmation_and_models_without_overwriting(self):
+        folder = self.root / "New Folder"
+        result = await self.reply(f'Create a folder "{folder}"')
+        self.assertIn("Created folder", result)
+        self.assertIsNone(self.session.pending)
+        file = folder / "notes.txt"
+        result = await self.reply(f'Create a file called notes.txt in "{folder}".')
+        self.assertIn("Created file", result)
+        self.assertEqual(file.read_text(), "")
+        file.write_text("keep this")
+        result = await self.reply(f'Create a file "{file}"')
+        self.assertIn("already exists", result)
+        self.assertEqual(file.read_text(), "keep this")
+        self.assertIsNone(self.session.pending)
+        self.router.ainvoke.assert_not_called()
+        self.agent.assert_not_called()
+
+    def test_creation_commands_skip_allowlist_and_preserve_path_guards(self):
+        def run(*argv):
+            return computer.run_approved_command.invoke({
+                "argv": list(argv), "working_directory": str(self.root),
+            })
+
+        with patch.object(computer, "_run") as subprocess_run:
+            self.assertIn("Created folder", run("mkdir", "-p", "project/data"))
+            self.assertIn("Created file", run("touch", "project/data/test.txt"))
+            target = self.root / "project/data/test.txt"
+            target.write_text("keep this")
+            modified = target.stat().st_mtime_ns
+            self.assertIn("already exists", run("touch", str(target)))
+            self.assertEqual(target.stat().st_mtime_ns, modified)
+            self.assertEqual(target.read_text(), "keep this")
+            self.assertIn("must be inside", run("mkdir", "../outside"))
+            (self.root / "linked").symlink_to(target.parent)
+            self.assertIn("symlinks", run("touch", "linked/unsafe.txt"))
+            self.assertFalse((target.parent / "unsafe.txt").exists())
+            self.assertIn("one exact path", run("touch", "-t", "202512171200", str(target)))
+            self.assertIsNone(self.session.pending)
+            subprocess_run.assert_not_called()
+
+    async def test_delete_is_bounded_cancellable_and_requires_fresh_confirmation(self):
+        file = self.root / "keep.txt"
+        file.write_text("keep")
+        self.assertIn("exact paths", computer.run_approved_command.invoke({
+            "argv": ["rm", "-rf", "."], "working_directory": str(self.root),
+        }))
+        outside = self.root.parent / "outside.txt"
+        self.assertIn("must be inside", computer.run_approved_command.invoke({
+            "argv": ["rm", str(outside)], "working_directory": str(self.root),
+        }))
+        self.specialist_command(["rm", file.name])
+        self.assertIn("Approval required", await self.reply("Delete keep.txt"))
+        self.assertTrue(file.exists())
+        stale_reply = f"confirm command {self.session.pending.code}"
+        self.assertIn("cancelled", await self.reply("cancel command"))
+        self.assertIn("No pending", await self.reply(stale_reply))
+        self.assertTrue(file.exists())
+        await self.reply("Delete keep.txt")
+        file.write_text("changed after preview")
+        self.assertIn("source changed", await self.reply(f"confirm command {self.session.pending.code}"))
+        self.assertTrue(file.exists())
+        await self.reply("Delete keep.txt")
+        confirmation = f"confirm command {self.session.pending.code}"
+        self.assertIn("Deleted", await self.reply(confirmation))
+        self.assertFalse(file.exists())
+        self.assertIn("No pending", await self.reply(confirmation))
+        self.assertEqual(self.router.ainvoke.await_count, 3)
+
+    async def test_move_and_configured_command_wait_for_approval(self):
+        source, dest = self.root / "source.txt", self.root / "dest.txt"
+        source.write_text("contents")
+        self.specialist_command(["mv", source.name, dest.name])
+        self.assertIn("Approval required", await self.reply("Move source.txt to dest.txt"))
+        self.assertTrue(source.exists())
+        self.assertFalse(dest.exists())
+        dest.write_text("existing")
+        self.assertIn("already exists", await self.reply(f"confirm command {self.session.pending.code}"))
+        self.assertEqual(dest.read_text(), "existing")
+        dest.unlink()
+        await self.reply("Move source.txt to dest.txt")
+        self.assertIn("Moved", await self.reply(f"confirm command {self.session.pending.code}"))
+        self.assertFalse(source.exists())
+        self.assertEqual(dest.read_text(), "contents")
+
+        argv = ["npm", "test"]
+        self.config.write_text(json.dumps([{"argv": argv, "cwd": str(self.root)}]))
+        self.specialist_command(argv)
+        with patch.object(computer, "_run", return_value="Tests passed") as run:
+            self.assertIn("Approval required", await self.reply("Run npm test"))
+            run.assert_not_called()
+            self.assertEqual(await self.reply(f"confirm command {self.session.pending.code}"), "Tests passed")
+            run.assert_called_once_with(argv, cwd=str(self.root), timeout=60)
+
+    async def test_codex_launch_from_spoken_request_and_python_error_check(self):
+        project = self.root / "Project 'with spaces'"
+        project.mkdir()
+        (project / "broken.py").write_text("def broken(:\n")
+        (project / "valid.py").write_text("raise AssertionError('must not run')\n")
+        with patch("ai.tools.project_terminal._run", return_value="Codex launch sent to Terminal.") as run:
+            result = await self.reply(f'Open "{project}" folder and open Codex in the terminal, check for errors in this folder.')
+        self.assertIn("Sent the Codex launch", result)
+        self.assertIn("1 error(s) in 2 file(s)", result)
+        self.assertIn("broken.py:1", result)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["osascript", "-", str(project)])
+        self.assertIn("quoted form of projectPath", run.call_args.kwargs["script"])
+        self.assertNotIn(str(project), run.call_args.kwargs["script"])
+        self.router.ainvoke.assert_not_called()
+        self.agent.assert_not_called()
+        with patch("ai.tools.system.run_process") as bypass:
+            self.assertIn("approved terminal command", send_app_prompt.invoke({
+                "app_name": "/System/Applications/Utilities/Terminal.app", "text": "rm broken.py",
+            }))
+            bypass.assert_not_called()

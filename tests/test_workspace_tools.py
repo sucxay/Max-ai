@@ -64,7 +64,9 @@ class WorkspaceToolTests(unittest.TestCase):
         self.assertIn("Google Chrome tiled left", result)
         self.assertIn("\n M main.py", result)
         self.assertEqual(window.call_args_list[1].args, ("Google Chrome", "left"))
-        self.assertEqual(git.call_args.args[0], ["git", "status", "--short"])
+        self.assertEqual(git.call_args.args[0], [
+            "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short",
+        ])
         self.assertEqual(git.call_args.kwargs["cwd"], str(self.project))
 
     @patch.object(workspace, "_apply_window_action")

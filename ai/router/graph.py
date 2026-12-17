@@ -1,3 +1,5 @@
+import asyncio
+
 from langgraph.graph import StateGraph, START, END
 
 from ai.router.state import VoiceState
@@ -12,6 +14,9 @@ from ai.agents.browser_agent import (
 from ai.agents.system_agent import system_agent
 from ai.agents.file_agent import file_agent
 from ai.agents.convo_agent import convo_agent
+from ai.tools.command_confirmation import command_session
+from ai.tools.computer import create_local_item, execute_confirmed_command
+from ai.tools.project_terminal import open_project_in_codex
 from ai.tools.system import send_app_prompt, type_in_app
 from ai.tools.music import apple_music, music_search_query
 
@@ -67,6 +72,14 @@ async def file_node(state: VoiceState):
 
 
 async def system_node(state: VoiceState):
+    if confirmed := state.get("confirmed_command"):
+        return {"response": await asyncio.to_thread(execute_confirmed_command, confirmed)}
+    if "terminal_response" in state:
+        return {"response": state["terminal_response"]}
+    if "local_creation" in state:
+        return {"response": await create_local_item.ainvoke(state["local_creation"])}
+    if "codex_project" in state:
+        return {"response": await open_project_in_codex.ainvoke(state["codex_project"])}
     desktop_input = state.get("desktop_input")
     if desktop_input is not None:
         if not desktop_input["text"].strip():
@@ -80,6 +93,9 @@ async def system_node(state: VoiceState):
     result = await agent.ainvoke({
         "messages": [{"role": "user", "content": state["task"]}]
     })
+    session = command_session.get()
+    if session and session.pending:
+        return {"response": session.pending.prompt}
     return {"response": result["messages"][-1].content}
 
 

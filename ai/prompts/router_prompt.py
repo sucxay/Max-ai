@@ -42,17 +42,16 @@ AVAILABLE AGENTS:
    - Set up a project workspace with VS Code and Terminal or Chrome side by side
    - Move, rename, or organize local files without overwriting
    - Run approved commands in a local project directory
+   - Create new local files or folders
+   - Open Codex in Terminal, check project errors, or request guarded file deletion
    - Focus, minimize, resize, or move app windows to the left or right
    - Open System Settings panes
 
 4. file
    Handles local file and directory operations.
    Examples:
-   - Create files
    - Read files
-   - Delete files
    - Search directories
-   - Move or rename files
 
 5. convo
    Handles general conversation and questions that do not require a specialist action.
@@ -91,8 +90,8 @@ ROUTING RULES:
   desktop_input. If the request also requires other actions besides opening,
   focusing, typing into, or submitting to that app, leave desktop_input unset
   and describe all of the requested actions in the specialist task.
-- Reading/listing local file contents goes to file. Finding/opening projects,
-  moving/renaming/organizing files, approved project commands and window control
+- Creating new files or folders goes to system. Reading/listing local file contents goes to file. Finding/opening projects,
+  moving/renaming/deleting files, terminal commands, Codex in Terminal, project error checks and window control
   go to system. A combined "open VS Code and launch my project" request goes to system.
 - General questions, greetings, and conversation that do not require a specialist tool
   must go to convo.

@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from pathlib import Path
 from ai.cancellation import run_process
 from langchain.tools import tool 
 
@@ -273,6 +274,11 @@ def permission_hint(permission: str) -> str:
 
 def _type_in_app(app_name: str, text: str, submit: bool) -> str:
     app = APP_ALIASES.get(app_name.strip().lower(), app_name.strip())
+    target = Path(app).name.casefold().removesuffix(".app")
+    if target in {"terminal", "com.apple.terminal", "iterm", "iterm2", "com.googlecode.iterm2",
+                  "warp", "dev.warp.warp-stable", "ghostty", "com.mitchellh.ghostty",
+                  "alacritty", "kitty", "wezterm"}:
+        return "Use Max's approved terminal command tools or its Codex launcher for this app."
     if not app or not text.strip():
         return "Application name and text are required."
     try:

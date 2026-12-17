@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from PyObjCTools.AppHelper import callAfter
 
 from ai.voice.voice_input import VoiceInput
+from ai.tools.command_confirmation import CommandSession, command_session
 from ai.cancellation import stop_signal
 from cli.requests import is_stop_request, stream_reply
 from cli import private_login
@@ -91,6 +92,12 @@ class MaxPanel(A.NSPanel):
 
 
 class MaxMenu(A.NSObject):
+    @objc.python_method
+    def commandApprovals(self):
+        if not hasattr(self, "_commandApprovals"):
+            self._commandApprovals = CommandSession()
+        return self._commandApprovals
+
     def applicationDidFinishLaunching_(self, notification):
         self.history = []
         self.voice = self.pending = None
@@ -232,6 +239,7 @@ class MaxMenu(A.NSObject):
         self.surface.listen(self.voice if listening else None)
 
     def clear_(self, sender):
+        self.commandApprovals().pending = None
         self.history.clear()
         self.output.setString_("")
         self.layoutPanel()
@@ -346,6 +354,7 @@ class MaxMenu(A.NSObject):
         self.busy(True, "Thinking…")
 
     def stopTask_(self, sender):
+        self.commandApprovals().pending = None
         if self.pending is None:
             return
         self.cancelEvent.set()
@@ -361,18 +370,24 @@ class MaxMenu(A.NSObject):
                 callAfter(self.update, cancel, kind, value, history)
 
         token = stop_signal.set(cancel)
+        approvals = self.commandApprovals()
+        approval_token = command_session.set(approvals)
         try:
             if cancel.is_set():
                 return
             if private_login.is_private(message):
+                approvals.pending = None
                 reply = await private_login.remember(message, spoken=spoken)
                 emit("done", reply)
                 return
             from ai.router.graph import voice_graph
             await stream_reply(voice_graph, message, history, emit)
         except Exception:
+            if not cancel.is_set():
+                approvals.pending = None
             emit("error", "Request failed. Check your connection and API settings.")
         finally:
+            command_session.reset(approval_token)
             stop_signal.reset(token)
 
     @objc.python_method
