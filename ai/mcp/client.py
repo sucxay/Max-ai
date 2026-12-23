@@ -11,11 +11,11 @@ client = MultiServerMCPClient({
         "transport": "stdio",
         "command": shutil.which("npx", path=node_path) or "npx",
         "env": {"PATH": node_path},
-        # Attach to the user's regular Chrome profile through the Playwright
-        # extension so browser actions use the same tabs and saved logins.
+        # Keep automation in a clean, separate Chrome profile. Ordinary opens
+        # and searches use the user's regular Chrome app without starting MCP.
         "args": [
             "-y", "--prefer-offline", "@playwright/mcp@0.0.87",
-            "--extension", "--profile-dir-name", "Default",
+            "--browser", "chrome", "--isolated",
             "--timeout-settle", "150",
         ],
     }
