@@ -15,7 +15,8 @@ client = MultiServerMCPClient({
         # extension so browser actions use the same tabs and saved logins.
         "args": [
             "-y", "--prefer-offline", "@playwright/mcp@0.0.87",
-            "--extension", "--timeout-settle", "150",
+            "--extension", "--profile-dir-name", "Default",
+            "--timeout-settle", "150",
         ],
     }
 })
