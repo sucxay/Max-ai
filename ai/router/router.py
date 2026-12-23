@@ -8,6 +8,7 @@ from ai.agents.browser_agent import is_open_chrome_request, navigation_target
 from ai.agents.login import requested_site
 from ai.tools.command_confirmation import command_session
 from ai.tools.project_terminal import codex_project_request
+from ai.tools.system import APP_ALIASES
 from ai.tools.music import music_search_query
 from ai.llm.llm import get_llm
 from ai.prompts.router_prompt import ROUTER_PROMPT
@@ -87,6 +88,68 @@ def local_creation_request(message: str) -> LocalCreation | None:
     return {"path": str(path), "kind": "file" if match["kind"].casefold() == "file" else "directory"}
 
 
+_EDITOR = r"(?:v\s*s\s*code|visual studio code)"
+_FOLDER = rf"(?:(?:my|the) )?(?:(?:folder|project) )?({_PATH_TOKEN})(?: (?:folder|project))?"
+_TERMINAL = r"in (?:the )?terminal"
+
+
+def _project_target(token: str) -> str | None:
+    if token.casefold() in {"it", "this", "that", "current", "folder", "project", "here", "there"}:
+        return None
+    if common := _COMMON_FOLDERS.get(token.casefold()):
+        return str(Path.home() / common)
+    return str(_creation_path(token))
+
+
+def direct_system_request(task: str) -> dict | None:
+    text = re.sub(r"^(?:max[,:]?\s+)?(?:please\s+)?", "", task.strip(), flags=re.I)
+    text = text.removesuffix(".").removesuffix("!")
+    launch = re.fullmatch(r"(?:open|launch|start) (.+)", text, re.I)
+    if launch:
+        name = launch[1].casefold()
+        if re.fullmatch(_EDITOR, name):
+            return {"launch_app": "vscode"}
+        if name in APP_ALIASES or name in {app.casefold() for app in APP_ALIASES.values()}:
+            return {"launch_app": launch[1]}
+        match = re.fullmatch(rf"{_FOLDER} (?:in|with) {_EDITOR}", launch[1], re.I)
+        if not match:
+            match = re.fullmatch(rf"{_EDITOR} and (?:open|launch) {_FOLDER}", launch[1], re.I)
+        if match and (folder := _project_target(match[1])):
+            return {"editor_project": folder}
+    # Only parse plain argv and a supplied folder. Leave contextual commands to the agent.
+    suffix = re.search(rf" {_TERMINAL}$", text, re.I)
+    command = re.fullmatch(
+        rf"(?:open (?:the )?(terminal) and )?run ([\w./-]+(?: [\w./-]+)*?)"
+        rf"(?: ({_TERMINAL}))? in {_FOLDER}", text[:suffix.start()] if suffix else text, re.I,
+    )
+    if command and not re.search(r"\b(?:and|then|in|or)\b", command[2], re.I):
+        if project := _project_target(command[4]):
+            return {"project_command": {
+                "project": project, "argv": command[2].split(),
+                "terminal": bool(command[1] or command[3] or suffix),
+            }}
+    return None
+
+
+def project_and_search_request(task: str) -> dict | None:
+    """Recognize a VS Code project open followed by a browser search."""
+    text = re.sub(r"^(?:max[,:]?\s+)?(?:please\s+)?", "", task.strip(), flags=re.I)
+    match = re.fullmatch(
+        rf"open (?:the )?(?P<project>.+?)\s+(?:folder\s+)?in\s+"
+        rf"(?:vscode|vs\s*code|visual studio code)\s+and\s+"
+        rf"(?:search(?: the web)? for|google)\s+(?P<query>.+?)"
+        rf"(?:\s+in\s+(?:chrome|the browser))?[.!]?",
+        text, re.I,
+    )
+    if not match:
+        return None
+    project = match["project"].strip().strip('"\'“”')
+    query = match["query"].strip()
+    if not project or not query:
+        return None
+    return {"project_and_search": {"project": project, "query": query}}
+
+
 async def router_node(state):
     task = state.get("current_request", state["user_input"])
     reply = task.strip().rstrip(".!?").casefold()
@@ -115,6 +178,10 @@ async def router_node(state):
         return {"agent": "browser", "task": task, "reason": "Local autofill", "desktop_input": None}
     if is_open_chrome_request(task) or navigation_target(task, explicit_only=True):
         return {"agent": "browser", "task": task, "reason": "Direct navigation", "desktop_input": None}
+    if action := direct_system_request(task):
+        return {"agent": "system", "task": task, "reason": "Direct system action", **action}
+    if action := project_and_search_request(task):
+        return {"agent": "system", "task": task, "reason": "Open project and search web", **action}
     decision = await router_llm.ainvoke([
         {
             "role":"system",

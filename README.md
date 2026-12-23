@@ -5,6 +5,49 @@ Max launches a separate Chrome session with a fresh profile and uses its
 initial tab. Later requests reuse that session. Closing Max ends the session
 and discards its cookies and sign-ins.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User: text or voice] --> UI[Textual CLI or macOS menu bar]
+    UI --> V[Voice capture and local transcription]
+    V --> UI
+    UI --> H[Request history and command approvals]
+    H --> G[LangGraph request graph]
+    G --> R[Router: direct rules and LLM]
+    R --> A{Selected agent}
+
+    A --> C[Conversation agent]
+    A --> S[System agent and local tools]
+    A --> F[File agent]
+    A --> B[Browser agent and shared Chrome session]
+    A --> AP[Apple agent]
+
+    F --> FM[Filesystem MCP]
+    B --> BM[Playwright MCP]
+    AP --> AM[Apple MCP]
+
+    R --> L[LLM with fallback]
+    C --> L
+    S --> L
+    F --> L
+    B --> L
+    AP --> L
+    L --> P[Groq, fallback to Google Gemini]
+
+    H -. temporary history, 1h TTL .-> RD[(Redis)]
+    F -. read-only result cache, 30s TTL .-> RD
+    L -. call count and aggregate latency .-> RD
+
+    A --> O[Response to UI]
+    O --> U
+```
+
+Redis uses `REDIS_URL`, defaulting to `redis://localhost:6379/0`. Conversation
+history expires after one hour. The MCP cache applies to read-only filesystem
+tools; browser, Apple, and state-changing calls are not cached. LLM tracking
+stores aggregate call counts and latency only, without prompts or responses.
+
 The Apple agent loads every tool advertised by Apple MCP: Calendar, Reminders,
 Notes, Contacts, Messages, Mail, and Maps. Native Music controls additionally
 support playback, track skipping, library search, playlists, and Music volume.

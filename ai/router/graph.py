@@ -15,9 +15,10 @@ from ai.agents.system_agent import system_agent
 from ai.agents.file_agent import file_agent
 from ai.agents.convo_agent import convo_agent
 from ai.tools.command_confirmation import command_session
-from ai.tools.computer import create_local_item, execute_confirmed_command
+from ai.tools.computer import create_local_item, execute_confirmed_command, open_project, run_approved_command
+from ai.tools.workspace import _resolve_project
 from ai.tools.project_terminal import open_project_in_codex
-from ai.tools.system import send_app_prompt, type_in_app
+from ai.tools.system import open_app, send_app_prompt, type_in_app
 from ai.tools.music import apple_music, music_search_query
 
 _BROWSER_THREAD_ID = "nova-browser"
@@ -80,6 +81,29 @@ async def system_node(state: VoiceState):
         return {"response": await create_local_item.ainvoke(state["local_creation"])}
     if "codex_project" in state:
         return {"response": await open_project_in_codex.ainvoke(state["codex_project"])}
+    if action := state.get("project_and_search"):
+        try:
+            path = await asyncio.to_thread(_resolve_project, action["project"], exact_only=True)
+        except (OSError, ValueError) as exc:
+            return {"response": str(exc)}
+        opened = await open_project.ainvoke({"path": str(path)})
+        await get_agent()
+        searched = await open_web_search(action["query"])
+        return {"response": f"{opened} {searched['response']}"}
+    if app := state.get("launch_app"):
+        return {"response": await open_app.ainvoke({"app_name": app})}
+    command = state.get("project_command")
+    if command or "editor_project" in state:
+        project = command["project"] if command else state["editor_project"]
+        try:
+            path = await asyncio.to_thread(_resolve_project, project, exact_only=True)
+        except (OSError, ValueError) as exc:
+            return {"response": str(exc)}
+        if command:
+            return {"response": await run_approved_command.ainvoke({
+                "argv": command["argv"], "working_directory": str(path), "terminal": command["terminal"],
+            })}
+        return {"response": await open_project.ainvoke({"path": str(path)})}
     desktop_input = state.get("desktop_input")
     if desktop_input is not None:
         if not desktop_input["text"].strip():

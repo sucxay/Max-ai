@@ -56,7 +56,8 @@ def system_agent():
           to check the same project. For a standalone project error check use check_project_errors.
         - Use create_local_item to create a new file or folder without confirmation.
           Resolve its location first when unclear. Contents go into new files only.
-        - Use run_approved_command for terminal commands. For file deletion use rm
+        - Use run_approved_command for terminal commands. Set terminal=True when
+          asked to run in Terminal. Ask for the folder if unknown. For file deletion use rm
           with one exact file or rmdir with one empty folder. For regular file
           moves use organize_local_file with full paths and a destination filename.
         - When approval is required, stop and give the approval prompt verbatim.

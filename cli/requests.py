@@ -1,5 +1,6 @@
 """Shared request context and menu bar response streaming."""
 import re
+from ai.redis_store import load_conversation, save_conversation
 
 
 def is_stop_request(message: str) -> bool:
@@ -36,6 +37,8 @@ def _text(content):
 
 async def stream_reply(graph, message, history, emit):
     """Forward assistant text only, replacing partial output with the final result."""
+    if not history:
+        history.extend(await load_conversation())
     state = dict(current_request=message, user_input=_with_history(message, history), agent="", task="", reason="", response="")
     agent = response = partial = ""
     message_id = None
@@ -62,4 +65,5 @@ async def stream_reply(graph, message, history, emit):
     if not response:
         raise RuntimeError("No response")
     history.append(dict(user=message, response=response, agent=agent))
+    await save_conversation(history)
     emit("done", response)

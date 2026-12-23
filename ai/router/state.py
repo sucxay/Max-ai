@@ -20,6 +20,17 @@ class LocalCreation(TypedDict):
     kind: Literal["file", "directory"]
 
 
+class ProjectCommand(TypedDict):
+    project: str
+    argv: list[str]
+    terminal: bool
+
+
+class ProjectAndSearch(TypedDict):
+    project: str
+    query: str
+
+
 class VoiceState(TypedDict):
     """State shared by the voice assistant graph nodes."""
 
@@ -33,4 +44,8 @@ class VoiceState(TypedDict):
     codex_project: NotRequired[CodexProject]
     confirmed_command: NotRequired[PendingCommand | None]
     terminal_response: NotRequired[str]
+    launch_app: NotRequired[str]
+    editor_project: NotRequired[str]
+    project_command: NotRequired[ProjectCommand]
+    project_and_search: NotRequired[ProjectAndSearch]
     local_creation: NotRequired[LocalCreation]

@@ -47,7 +47,7 @@ end tell
 '''
 
 
-def _resolve_project(project: str) -> Path:
+def _resolve_project(project: str, *, exact_only: bool = False) -> Path:
     query = project.strip()
     if not query:
         raise ValueError("Provide a project name or folder path.")
@@ -58,7 +58,7 @@ def _resolve_project(project: str) -> Path:
         return path
 
     matches, note = _search_local_items(query, "directory", exact=True)
-    if not matches and not note:
+    if not matches and not note and not exact_only:
         matches, note = _search_local_items(query, "directory")
     if len(matches) > 1:
         choices = "\n".join(str(path) for path in matches)

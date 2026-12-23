@@ -226,8 +226,35 @@ def _file_command(argv: list[str], cwd: Path, *, confirmed: PendingCommand | Non
     return f"Deleted {source}."
 
 
+_TERMINAL_COMMAND = """
+on run argv
+    set cmd to "cd " & quoted form of (item 1 of argv) & " && /usr/bin/env"
+    repeat with arg in rest of argv
+        set cmd to cmd & " " & quoted form of (contents of arg)
+    end repeat
+    tell application id "com.apple.Terminal"
+        do script cmd
+        activate
+    end tell
+    return "Command sent to Terminal. Check the window for output."
+end run
+"""
+
+
+def _send_to_terminal(argv: list[str], cwd: Path) -> str:
+    # env forces external command execution. Never accept env options or assignments.
+    if argv[0].startswith("-") or "=" in argv[0] or any(
+        not value.isprintable() for value in [str(cwd), *argv]
+    ):
+        return "Cannot send this command to Terminal."
+    result = _run(["osascript", "-", str(cwd), *argv], script=_TERMINAL_COMMAND)
+    if "(-1743)" in result:
+        return f"{result} {permission_hint('Automation')}"
+    return result
+
+
 def _execute_command(
-    argv: list[str], working_directory: str, *, confirmed: PendingCommand | None = None,
+    argv: list[str], working_directory: str, *, terminal: bool = False, confirmed: PendingCommand | None = None,
 ) -> str:
     try:
         cwd = _local_path(working_directory)
@@ -254,7 +281,7 @@ def _execute_command(
                     "~/.config/max/approved_commands.json, then retry. No command was executed."
                 )
             if not confirmed:
-                return request_confirmation(argv, str(cwd))
+                return request_confirmation(argv, str(cwd), terminal=terminal)
         if argv in _READ_ONLY_COMMANDS and argv[0] == "git":
             # A project can configure an executable filesystem monitor or diff driver.
             argv = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", *argv[1:]]
@@ -263,6 +290,8 @@ def _execute_command(
         if argv == ["pwd"]:
             argv = ["/bin/pwd"]
         check_cancelled()
+        if terminal:
+            return _send_to_terminal(argv, cwd)
         return _run(argv, cwd=str(cwd), timeout=60)
     except (OSError, ValueError, TypeError) as exc:
         return f"Could not run command: {exc}"
@@ -270,12 +299,15 @@ def _execute_command(
 
 def execute_confirmed_command(command: PendingCommand) -> str:
     """Called only after the router consumes a matching user reply."""
-    return _execute_command(list(command.argv), command.cwd, confirmed=command)
+    return _execute_command(list(command.argv), command.cwd, terminal=command.terminal, confirmed=command)
 
 
 @tool
-def run_approved_command(argv: list[str], working_directory: str) -> str:
-    """Run exact argv without a shell in Desktop, Documents, or Downloads.
+def run_approved_command(argv: list[str], working_directory: str, terminal: bool = False) -> str:
+    """Run exact argv in Desktop, Documents, or Downloads.
+
+    Set terminal=True only for an explicit request to run in a visible Terminal
+    window. File operations always use bounded local handlers.
 
     pwd, git status --short, and git diff --stat are preapproved.
     mkdir [-p] DIRECTORY and touch FILE create one new item without confirmation.
@@ -285,7 +317,7 @@ def run_approved_command(argv: list[str], working_directory: str) -> str:
     Other commands require exact argv and cwd in ~/.config/max/approved_commands.json
     plus one-time confirmation. Never retry a blocked command through a different tool.
     """
-    return _execute_command(argv, working_directory)
+    return _execute_command(argv, working_directory, terminal=terminal)
 
 
 @tool

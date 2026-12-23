@@ -69,6 +69,25 @@ class AppToolTests(unittest.TestCase):
 
 
 class DesktopInputRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_project_open_and_web_search_run_as_one_direct_request(self):
+        request = "open ps folder in vscode and search for RTL code in chrome"
+        with (
+            patch.object(router, "router_llm") as model,
+            patch.object(graph, "_resolve_project", return_value="/tmp/ps"),
+            patch.object(graph, "open_project", SimpleNamespace(
+                ainvoke=AsyncMock(return_value="Opened project")
+            )) as opened,
+            patch.object(graph, "get_agent", new_callable=AsyncMock) as browser,
+            patch.object(graph, "open_web_search", new_callable=AsyncMock,
+                         return_value={"response": "Opened search"}) as search,
+        ):
+            result = await graph.voice_graph.ainvoke({"user_input": request})
+        model.ainvoke.assert_not_called()
+        opened.ainvoke.assert_awaited_once_with({"path": "/tmp/ps"})
+        browser.assert_awaited_once_with()
+        search.assert_awaited_once_with("RTL code")
+        self.assertIn("Opened project Opened search", result["response"])
+
     async def test_spoken_claude_request_bypasses_models_and_history(self):
         with (
             patch.object(router, "router_llm") as model,

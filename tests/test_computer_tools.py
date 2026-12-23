@@ -280,6 +280,45 @@ class TerminalWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.reply(f"confirm command {self.session.pending.code}"), "Tests passed")
             run.assert_called_once_with(argv, cwd=str(self.root), timeout=60)
 
+    async def test_direct_app_and_editor_skip_models(self):
+        with patch("ai.tools.system.run_process") as launch:
+            await self.reply("Please open VS Code.")
+            launch.assert_called_once_with(["open", "-a", "Visual Studio Code"],
+                                           check=True, capture_output=True, text=True)
+        project = self.root / "voice-ai"
+        project.mkdir()
+        with patch.object(computer, "_run", return_value="Command completed successfully.") as run:
+            await self.reply("Open my voice-ai folder in VS Code.")
+            run.assert_called_once_with(["open", "-a", "Visual Studio Code", str(project)])
+            (self.root / "nested" / "voice-ai").mkdir(parents=True)
+            self.assertIn("Which project", await self.reply("Open voice-ai in vscode"))
+            self.assertIn("No project", await self.reply("Open voice in vscode"))
+            self.assertEqual(run.call_count, 1)
+        self.router.ainvoke.assert_not_called()
+        self.agent.assert_not_called()
+
+    def test_direct_routes_leave_context_and_compound_tasks_to_agent(self):
+        for request in ("Open this folder in VS Code", "Open Terminal and type hello",
+                        "Run npm test in Terminal", "Run pwd && ls in demo",
+                        "Open VS Code and open demo and run tests"):
+            self.assertIsNone(router.direct_system_request(request), request)
+
+    async def test_terminal_request_preserves_approval_and_target(self):
+        project = self.root / "demo"
+        project.mkdir()
+        request = "Run npm test in demo in Terminal."
+        with patch.object(computer, "_run", return_value="Command sent to Terminal.") as run:
+            self.assertIn("not approved", await self.reply(request))
+            self.config.write_text(json.dumps([{"argv": ["npm", "test"], "cwd": str(project)}]))
+            self.assertIn("in Terminal", await self.reply(request))
+            run.assert_not_called()
+            await self.reply(f"confirm command {self.session.pending.code}")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["osascript", "-", str(project), "npm", "test"])
+            self.assertIn("quoted form", run.call_args.kwargs["script"])
+        self.router.ainvoke.assert_not_called()
+        self.agent.assert_not_called()
+
     async def test_codex_launch_from_spoken_request_and_python_error_check(self):
         project = self.root / "Project 'with spaces'"
         project.mkdir()

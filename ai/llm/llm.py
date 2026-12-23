@@ -3,6 +3,7 @@ import os
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
+from ai.redis_store import LLMCallTracker
 
 load_dotenv()
 
@@ -33,6 +34,8 @@ def get_llm(*, browser: bool = False):
         **gemini_options,
     )
     if browser:
-        return groq_model("openai/gpt-oss-20b").with_fallbacks([primary, fallback])
-    return primary.with_fallbacks([fallback])
+        model = groq_model("openai/gpt-oss-20b").with_fallbacks([primary, fallback])
+    else:
+        model = primary.with_fallbacks([fallback])
+    return model.with_config(callbacks=[LLMCallTracker()])
 

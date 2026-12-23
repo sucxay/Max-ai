@@ -4,6 +4,7 @@ from ai.mcp.file_mcp import get_tools
 from langchain.tools import tool 
 import subprocess 
 from pathlib import Path
+from ai.redis_store import call_mcp_tool
 SYSTEM_PROMPT = """
 You are Nova's file assistant, part of a voice assistant on the user's MacBook.
 You can only LIST and READ files. Your answers are spoken aloud.
@@ -73,10 +74,16 @@ async def file_agent():
         "read_text_file", "read_multiple_files", "read_media_file",
     }
     tools = [candidate for candidate in await get_tools() if candidate.name in read_tools]
+    cached_tools = []
+    for candidate in tools:
+        original = candidate
+        async def invoke_cached(_tool=original, **kwargs):
+            return await call_mcp_tool(_tool, kwargs)
+        cached_tools.append(candidate.model_copy(update={"coroutine": invoke_cached}))
+    tools = cached_tools
     agent = create_agent(
         model = get_llm(),
         tools = tools + [open_file],
          system_prompt=SYSTEM_PROMPT    )
 
-    return agent 
- 
+    return agent

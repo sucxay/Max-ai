@@ -23,6 +23,7 @@ from cli.animation.states import MascotState
 from cli.widgets.chat_view import ChatView
 from cli.widgets.mascot import Mascot
 from ai.voice.voice_input import VoiceInput
+from ai.redis_store import clear_conversation, load_conversation, save_conversation
 
 
 try:
@@ -248,6 +249,7 @@ class MaxApp(App[None]):
         elif command == "/reset":
             self.command_approvals.pending = None
             self.history.clear()
+            asyncio.create_task(clear_conversation())
             chat.clear()
             chat.add_status("Conversation history cleared.", "cyan")
         elif command == "/clear":
@@ -285,6 +287,9 @@ class MaxApp(App[None]):
             "reason": "",
             "response": "",
         }
+        if not self.history:
+            self.history.extend(await load_conversation())
+            initial_state["user_input"] = _with_history(message, self.history)
         response = ""
         selected_agent = ""
         approval_token = command_session.set(self.command_approvals)
@@ -310,6 +315,7 @@ class MaxApp(App[None]):
             self.history.append(
                 {"user": message, "response": response, "agent": selected_agent}
             )
+            await save_conversation(self.history)
             self._mascot().set_state(MascotState.SUCCESS)
             self._set_status("SUCCESS")
             self._return_to_idle_after_animation(MascotState.SUCCESS)
