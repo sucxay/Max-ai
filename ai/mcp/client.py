@@ -11,10 +11,11 @@ client = MultiServerMCPClient({
         "transport": "stdio",
         "command": shutil.which("npx", path=node_path) or "npx",
         "env": {"PATH": node_path},
-        # Start with an empty profile each time Max starts a browser session.
+        # Attach to the user's regular Chrome profile through the Playwright
+        # extension so browser actions use the same tabs and saved logins.
         "args": [
             "-y", "--prefer-offline", "@playwright/mcp@0.0.87",
-            "--browser", "chrome", "--isolated", "--timeout-settle", "150",
+            "--extension", "--timeout-settle", "150",
         ],
     }
 })
