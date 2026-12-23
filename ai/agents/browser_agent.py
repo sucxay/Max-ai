@@ -3,8 +3,10 @@ import asyncio
 from datetime import datetime
 from time import perf_counter
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import urlencode
+from ai.cancellation import run_process
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import wrap_model_call
@@ -251,8 +253,11 @@ async def open_web_search(query: str):
 
 
 async def open_browser_url(url: str):
-    """Return after navigation, without waiting for an unnecessary model turn."""
-    await _navigate(url)
+    """Open a simple destination in the user's regular Chrome profile."""
+    try:
+        run_process(["open", "-b", "com.google.Chrome", url], check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f"Could not open {url} in Google Chrome: {exc}") from exc
     return {"response": f"Opened {url} in Chrome."}
 
 

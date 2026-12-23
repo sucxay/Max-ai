@@ -41,16 +41,17 @@ class BrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
             isError=False, content=[]
         )))
         with (
-            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent),
+            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent) as browser,
             patch.object(graph, "log_browser_debug"),
             patch.object(browser_agent, "log_browser_debug"),
-            patch.object(browser_agent, "_session", session),
+            patch.object(browser_agent, "run_process") as open_chrome,
         ):
             result = await graph.browser_node({"task": "Open Instagram in Chrome."})
         self.assertEqual(result, {"response": "Opened https://www.instagram.com/ in Chrome."})
-        session.call_tool.assert_awaited_once_with(
-            "browser_navigate", {"url": "https://www.instagram.com/"}
+        open_chrome.assert_called_once_with(
+            ["open", "-b", "com.google.Chrome", "https://www.instagram.com/"], check=True
         )
+        browser.assert_not_awaited()
         agent.ainvoke.assert_not_awaited()
 
     def test_interactive_requests_still_use_agent(self):

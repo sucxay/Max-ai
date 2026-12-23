@@ -40,17 +40,18 @@ async def browser_node(state: VoiceState):
     site = login.requested_site(state.get("current_request", state.get("user_input", "")))
     if site:
         return {"response": await login.autofill(site)}
-    # Launch Max's Chrome session only when a browser task is requested.
-    agent = await get_agent()
     log_browser_debug("Browser task started")
     if is_open_chrome_request(state["task"]):
+        await get_agent()
         return await open_chrome()
     url = navigation_target(state["task"])
     if url:
         return await open_browser_url(url)
     query = search_target(state["task"])
     if query:
+        await get_agent()
         return await open_web_search(query)
+    agent = await get_agent()
     # Browser tasks can include logins and other user interaction. Keep the
     # shared session alive across requests and close it only at app shutdown.
     result = await agent.ainvoke(
