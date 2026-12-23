@@ -177,13 +177,13 @@ async def get_agent():
 
 
 async def open_chrome():
-    """Start Chrome or reuse the existing session without changing its pages."""
-    result = await _session.call_tool("browser_tabs", {"action": "list"})
-    if result.isError:
-        details = "\n".join(
-            item.text for item in result.content if getattr(item, "type", None) == "text"
+    """Activate the user's regular Chrome app without starting an MCP browser."""
+    try:
+        await asyncio.to_thread(
+            run_process, ["open", "-b", "com.google.Chrome"], check=True
         )
-        raise RuntimeError(f"Could not open Max's Chrome session: {details}")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f"Could not open Google Chrome: {exc}") from exc
     return {"response": "Max's Chrome session is open."}
 
 
@@ -246,16 +246,16 @@ def search_target(task: str) -> str | None:
 
 async def open_web_search(query: str):
     url = "https://www.google.com/search?" + urlencode({"q": query})
-    details = await _navigate(url)
-    if "/sorry/" in details or "unusual traffic" in details.lower():
-        return {"response": "Google blocked the search with a traffic check. Complete the check in Chrome to see the results."}
+    await open_browser_url(url)
     return {"response": f"Opened Google search results for **{query}** in Chrome."}
 
 
 async def open_browser_url(url: str):
     """Open a simple destination in the user's regular Chrome profile."""
     try:
-        run_process(["open", "-b", "com.google.Chrome", url], check=True)
+        await asyncio.to_thread(
+            run_process, ["open", "-b", "com.google.Chrome", url], check=True
+        )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise RuntimeError(f"Could not open {url} in Google Chrome: {exc}") from exc
     return {"response": f"Opened {url} in Chrome."}

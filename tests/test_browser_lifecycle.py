@@ -37,9 +37,6 @@ class BrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_open_instagram_finishes_without_model_loop(self):
         agent = SimpleNamespace(ainvoke=AsyncMock())
-        session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(
-            isError=False, content=[]
-        )))
         with (
             patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent) as browser,
             patch.object(graph, "log_browser_debug"),
@@ -67,19 +64,18 @@ class BrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_web_search_opens_results_directly(self):
         agent = SimpleNamespace(ainvoke=AsyncMock())
-        session = SimpleNamespace(call_tool=AsyncMock(
-            return_value=SimpleNamespace(isError=False, content=[])
-        ))
         with (
-            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent),
-            patch.object(browser_agent, "_session", session),
+            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent) as browser,
+            patch.object(browser_agent, "run_process") as open_chrome,
             patch.object(browser_agent, "log_browser_debug"),
         ):
             result = await graph.browser_node({"task": "Search the web for C++ & Python."})
         self.assertIn("C++ & Python", result["response"])
-        session.call_tool.assert_awaited_once_with(
-            "browser_navigate", {"url": "https://www.google.com/search?q=C%2B%2B+%26+Python"}
+        open_chrome.assert_called_once_with(
+            ["open", "-b", "com.google.Chrome", "https://www.google.com/search?q=C%2B%2B+%26+Python"],
+            check=True,
         )
+        browser.assert_not_awaited()
         agent.ainvoke.assert_not_awaited()
 
     async def test_session_can_be_closed_from_a_different_request_task(self):
@@ -150,24 +146,21 @@ class BrowserLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_open_chrome_reuses_existing_tabs_without_model_loop(self):
         agent = SimpleNamespace(ainvoke=AsyncMock())
-        session = SimpleNamespace(call_tool=AsyncMock(
-            return_value=SimpleNamespace(isError=False, content=[])
-        ))
         with (
-            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent),
+            patch.object(graph, "get_agent", new_callable=AsyncMock, return_value=agent) as browser,
             patch.object(graph, "log_browser_debug"),
-            patch.object(browser_agent, "_session", session),
+            patch.object(browser_agent, "run_process") as open_chrome,
         ):
             result = await graph.browser_node({"task": "Open Google Chrome."})
         self.assertEqual(result, {"response": "Max's Chrome session is open."})
-        session.call_tool.assert_awaited_once_with("browser_tabs", {"action": "list"})
+        open_chrome.assert_called_once_with(
+            ["open", "-b", "com.google.Chrome"], check=True
+        )
+        browser.assert_not_awaited()
         agent.ainvoke.assert_not_awaited()
 
     async def test_chrome_launch_failure_is_reported(self):
-        session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(
-            isError=True, content=[SimpleNamespace(type="text", text="Chrome not found")]
-        )))
-        with patch.object(browser_agent, "_session", session):
+        with patch.object(browser_agent, "run_process", side_effect=OSError("Chrome not found")):
             with self.assertRaisesRegex(RuntimeError, "Chrome not found"):
                 await browser_agent.open_chrome()
 

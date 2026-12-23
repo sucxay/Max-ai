@@ -42,14 +42,12 @@ async def browser_node(state: VoiceState):
         return {"response": await login.autofill(site)}
     log_browser_debug("Browser task started")
     if is_open_chrome_request(state["task"]):
-        await get_agent()
         return await open_chrome()
     url = navigation_target(state["task"])
     if url:
         return await open_browser_url(url)
     query = search_target(state["task"])
     if query:
-        await get_agent()
         return await open_web_search(query)
     agent = await get_agent()
     # Browser tasks can include logins and other user interaction. Keep the
@@ -88,7 +86,6 @@ async def system_node(state: VoiceState):
         except (OSError, ValueError) as exc:
             return {"response": str(exc)}
         opened = await open_project.ainvoke({"path": str(path)})
-        await get_agent()
         searched = await open_web_search(action["query"])
         return {"response": f"{opened} {searched['response']}"}
     if app := state.get("launch_app"):
